@@ -755,6 +755,7 @@ export function runCheck(
         if (sigkillHandle === undefined) {
           sigkillHandle = setTimeout(() => {
             child.kill("SIGKILL");
+            releaseStdio();
           }, sigkillGraceMs);
         }
         child.kill("SIGTERM");
