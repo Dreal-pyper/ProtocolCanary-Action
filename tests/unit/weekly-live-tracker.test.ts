@@ -162,3 +162,23 @@ describe("weekly live failure tracker", () => {
     expect(hasCall(result.calls, "issue", "create")).toBe(false);
   });
 });
+
+describe("weekly live label lookup limit (#827)", () => {
+  it("passes --limit 200 to both gh label list invocations, keeping repo and JSON processing", () => {
+    const listCalls = [...(trackerScript ?? "").matchAll(/gh label list[^\n]*/g)].map((m) => m[0]);
+    expect(listCalls).toHaveLength(2);
+    for (const call of listCalls) {
+      expect(call).toBe(`gh label list --repo "$GITHUB_REPOSITORY" --limit 200 --json name --jq '.[].name')`);
+    }
+  });
+
+  it("sends the limit on the initial lookup when the label is missing", () => {
+    const result = runTracker("missing-label", "failure");
+    const lists = result.calls.filter((args) => args[0] === "label" && args[1] === "list");
+    expect(lists.length).toBeGreaterThan(0);
+    for (const args of lists) {
+      expect(args).toEqual(["label", "list", "--repo", REPOSITORY, "--limit", "200", "--json", "name", "--jq", ".[].name"]);
+    }
+    expect(hasCall(result.calls, "label", "create")).toBe(true);
+  });
+});

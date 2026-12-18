@@ -214,9 +214,10 @@ Windows):
 - `GIT_ASKPASS`, `SSH_AUTH_SOCK` (credential agents);
 - `AWS_*`, `AZURE_*`, `GCP_*`, `GOOGLE_*`, `NPM_*`, `NODE_AUTH_TOKEN`;
 - any name containing `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL`,
-  `PRIVATE_KEY`, `API_KEY`, `ACCESS_KEY`, or `SESSION` (case-insensitive
-  substring). This is the backstop that stops an allow-listed prefix such as
-  `CARGO_*` from forwarding a credential nobody enumerated.
+  `PRIVATE_KEY`, `API_KEY`, `ACCESS_KEY`, `SESSION`, `PASSPHRASE`, or `AUTH`
+  (case-insensitive substring). This is the backstop that stops an
+  allow-listed prefix such as `CARGO_*` from forwarding a credential nobody
+  enumerated.
 
 **Opt-in passthrough (`engine-env-passthrough`)** — a comma- or
 newline-separated list of exact names forwarded in addition to the list

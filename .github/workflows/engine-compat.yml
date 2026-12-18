@@ -64,6 +64,30 @@ jobs:
           path: engine-legacy
           persist-credentials: false
 
+      - name: Record the Rust toolchain for the Cargo cache key
+        id: rust
+        shell: bash
+        run: echo "version=$(rustc --version | tr -c 'A-Za-z0-9.' '-')" >> "$GITHUB_OUTPUT"
+
+      # #824: reuse the registry, git checkouts and target directories across
+      # runs. The key covers the runner, the toolchain and both engines'
+      # Cargo.lock, so a different dependency set never restores a mismatched
+      # cache. A miss just builds from scratch; `--locked` below still pins
+      # dependency resolution, and Cargo's fingerprints rebuild the freshly
+      # checked-out engine sources themselves.
+      - name: Cache Cargo registry and engine builds
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            engine-under-test/target
+            engine-legacy/target
+          key: cargo-engine-compat-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-${{ hashFiles('engine-under-test/Cargo.lock', 'engine-legacy/Cargo.lock') }}
+          restore-keys: |
+            cargo-engine-compat-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-
+
       - name: Build both engines
         run: |
           (cd engine-under-test && cargo build --release --locked)

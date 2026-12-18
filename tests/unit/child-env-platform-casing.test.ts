@@ -119,3 +119,53 @@ describe("POSIX: strict case sensitivity", () => {
     });
   }
 });
+
+/**
+ * Issue #857: on Windows a passthrough name that differs only in case from a
+ * variable already in the child environment is the same variable, and must
+ * not produce a second, case-variant key.
+ */
+describe("passthrough collisions are detected with the platform's casing rules", () => {
+  it("win32: does not add PATH when the allow-list already copied Path", () => {
+    const { env, forwarded } = buildChildEnvironment(
+      { Path: "C:\\Windows\\system32", PATH: "C:\\evil" },
+      "win32",
+      ["PATH"],
+    );
+
+    // Both spellings are allowed names, so the allow-list loop copies both;
+    // the passthrough entry must not add anything on top.
+    expect(forwarded).toEqual([]);
+    expect(env.Path).toBe("C:\\Windows\\system32");
+  });
+
+  it("win32: two passthrough entries naming the same variable forward it once", () => {
+    const { env, forwarded } = buildChildEnvironment(
+      { My_Tool_Dir: "C:\\tool", MY_TOOL_DIR: "C:\\other" },
+      "win32",
+      ["My_Tool_Dir", "MY_TOOL_DIR"],
+    );
+
+    // The first accepted spelling and its value are preserved verbatim.
+    expect(forwarded).toEqual(["My_Tool_Dir"]);
+    expect(env).toEqual({ My_Tool_Dir: "C:\\tool" });
+  });
+
+  it("linux: case variants are distinct variables and both are forwarded", () => {
+    const { env, forwarded } = buildChildEnvironment(
+      { My_Tool_Dir: "/opt/a", MY_TOOL_DIR: "/opt/b" },
+      "linux",
+      ["My_Tool_Dir", "MY_TOOL_DIR"],
+    );
+
+    expect(forwarded).toEqual(["My_Tool_Dir", "MY_TOOL_DIR"]);
+    expect(env).toEqual({ My_Tool_Dir: "/opt/a", MY_TOOL_DIR: "/opt/b" });
+  });
+
+  it("linux: an exact-name collision with an allow-listed variable is still skipped", () => {
+    const { env, forwarded } = buildChildEnvironment({ PATH: "/usr/bin" }, "linux", ["PATH"]);
+
+    expect(forwarded).toEqual([]);
+    expect(env).toEqual({ PATH: "/usr/bin" });
+  });
+});

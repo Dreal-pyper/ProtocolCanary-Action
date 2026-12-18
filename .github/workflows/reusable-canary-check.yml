@@ -19,9 +19,12 @@ on:
     inputs:
       project-root:
         description: >-
-          Path to the project root, relative to the caller's workspace. Used to
-          locate the project's `.stellar-canary.toml` and its `fixtures`
-          directory. Defaults to the repository root.
+          Path to the project root, relative to the caller's workspace. Used by
+          this workflow to locate the project's `.stellar-canary.toml` (`config`)
+          and `fixtures` directory (`fixtures-dir`) without forwarding
+          `working-directory` (`--project-root`), preserving compatibility with
+          engine releases that predate `--project-root`. Defaults to the
+          repository root.
         required: false
         type: string
         default: "."
@@ -63,8 +66,8 @@ on:
         value: ${{ jobs.canary.outputs.diff-verdict }}
       exit-code:
         description: >-
-          `0` when the run succeeded (after applying `fail-on-warning`), `1`
-          when the Action failed or warnings were promoted to a failure.
+          `0` when the run succeeded, `1` when the Action failed (including when
+          `fail-on-warning` promoted warnings on a supporting engine).
         value: ${{ jobs.canary.outputs.exit-code }}
     secrets:
       github-token:
@@ -80,6 +83,11 @@ jobs:
   canary:
     name: Protocol Canary (${{ inputs.protocol }})
     runs-on: ubuntu-latest
+    # #825: the Action's own `timeout-minutes` input defaults to 15 and bounds
+    # both the engine `cargo install` and the check, so one run can take up to
+    # ~30 minutes when it builds from source. action.yml asks for the job limit
+    # to sit comfortably above that, so 45 (as cap87-*.yml use for engine builds).
+    timeout-minutes: 45
     permissions:
       contents: read
     outputs:
@@ -99,6 +107,9 @@ jobs:
           PROJECT_ROOT: ${{ inputs.project-root }}
         run: |
           set -euo pipefail
+          # Scope config and fixtures-dir relative to the caller workspace so
+          # existing engine releases (including default 0.2.0 without
+          # --project-root) work without double-prefixing relative paths.
           root="${PROJECT_ROOT:-.}"
           if [ ! -d "$root" ]; then
             echo "::error::project-root '$root' does not exist in the caller workspace."
@@ -120,11 +131,11 @@ jobs:
           config: ${{ steps.paths.outputs.config }}
           fixtures-dir: ${{ steps.paths.outputs.fixtures-dir }}
           fixtures-pack-version: ${{ inputs.fixtures-version }}
+          fail-on-warning: ${{ inputs.fail-on-warning }}
           baseline-report: ${{ inputs.baseline-report }}
+          github-token: ${{ secrets.github-token || github.token }}
           upload-report: "true"
           annotations: "true"
-        env:
-          GITHUB_TOKEN: ${{ secrets.github-token || github.token }}
 
       - name: Compute verdict
         id: verdict
@@ -132,17 +143,11 @@ jobs:
         shell: bash
         env:
           ACTION_OUTCOME: ${{ steps.run.outcome }}
-          STATUS: ${{ steps.run.outputs.status }}
-          FAIL_ON_WARNING: ${{ inputs.fail-on-warning }}
           BASELINE_REPORT: ${{ inputs.baseline-report }}
         run: |
           set -euo pipefail
           code=0
           if [ "$ACTION_OUTCOME" != "success" ]; then
-            code=1
-          fi
-          if [ "$FAIL_ON_WARNING" = "true" ] && [ "$STATUS" = "warning" ]; then
-            echo "::error::Protocol Canary reported warnings and fail-on-warning is enabled."
             code=1
           fi
           if [ -n "$BASELINE_REPORT" ]; then

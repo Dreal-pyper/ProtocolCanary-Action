@@ -172,6 +172,10 @@ export const DENIED_ENV_SUBSTRINGS: readonly string[] = [
   "API_KEY",
   "ACCESS_KEY",
   "SESSION",
+  // Kept in step with `SENSITIVE_ENV_NAME` in `src/redact.ts`: a name the
+  // redaction layer masks as sensitive must not reach a child either.
+  "PASSPHRASE",
+  "AUTH",
 ];
 
 /** Maximum number of names accepted by `engine-env-passthrough`. */
@@ -266,6 +270,13 @@ export function buildChildEnvironment(
     env[name] = value;
   }
 
+  // Names already present in the child environment, compared the way the
+  // target platform compares them. On Windows `Path` and `PATH` are the same
+  // variable, so a passthrough entry that differs only in case from a name the
+  // allow-list already copied (or from an earlier passthrough entry) must not
+  // add a second, case-variant key with unpredictable precedence at spawn.
+  const present = new Set(Object.keys(env).map((name) => normalizeName(name, platform)));
+
   const forwarded: string[] = [];
   for (const requested of passthrough) {
     if (isDeniedEnvName(requested)) {
@@ -276,10 +287,12 @@ export function buildChildEnvironment(
       continue;
     }
     const value = source[key];
-    if (value === undefined || key in env) {
+    const comparable = normalizeName(key, platform);
+    if (value === undefined || present.has(comparable)) {
       continue;
     }
     env[key] = value;
+    present.add(comparable);
     forwarded.push(key);
   }
 

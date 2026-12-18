@@ -29,6 +29,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
+import { isDirectExecution } from "./is-direct-execution.mjs";
+
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const DIST_INDEX = path.join(REPO_ROOT, "dist", "index.js");
 
@@ -102,14 +104,14 @@ function parseInputs(argv) {
       case "--input": {
         const raw = value();
         const eq = raw.indexOf("=");
-        if (eq <= 0) {
+        if (eq <= 0 || raw.slice(0, eq).trim() === "") {
           throw new UsageError(
             `--input expects NAME=VALUE (got ${JSON.stringify(raw)}), e.g. --input version=0.1.1`,
           );
         }
         const name = raw.slice(0, eq);
         const inputValue = raw.slice(eq + 1);
-        if (inputValue === "") {
+        if (inputValue.trim() === "") {
           throw new UsageError(
             `--input expects a non-empty value for ${JSON.stringify(name)}, e.g. --input version=0.1.1`,
           );
@@ -190,6 +192,29 @@ function buildEnvironment(enginePath, fixes) {
   return { env, tempDir };
 }
 
+function validateDirectoryArg(label, dirPath) {
+  if (dirPath.trim() === "") {
+    process.stderr.write(`error: ${label} must not be empty\n`);
+    return false;
+  }
+  let stats;
+  try {
+    stats = fs.statSync(dirPath, { throwIfNoEntry: false });
+  } catch (error) {
+    process.stderr.write(`error: failed to inspect ${label}: ${dirPath} (${error.message})\n`);
+    return false;
+  }
+  if (stats === undefined) {
+    process.stderr.write(`error: ${label} does not exist: ${dirPath}\n`);
+    return false;
+  }
+  if (!stats.isDirectory()) {
+    process.stderr.write(`error: ${label} exists but is not a directory: ${dirPath}\n`);
+    return false;
+  }
+  return true;
+}
+
 async function main() {
   const inputs = parseInputs(process.argv.slice(2));
   if (inputs === undefined) {
@@ -219,13 +244,31 @@ async function main() {
   }
 
   for (const [name, value] of inputs.input) {
-    if (name === "fixtures-dir") {
-      if (!fs.existsSync(value)) {
-        process.stderr.write(`error: --fixtures-dir does not exist: ${value}\n`);
+    const normalizedName = name.trim().toLowerCase().replace(/ /g, "-");
+    if (normalizedName === "fixtures-dir") {
+      if (!validateDirectoryArg("--fixtures-dir", value)) {
         return SCRIPT_USAGE_EXIT_CODE;
       }
     }
-    if (name === "config") {
+    if (normalizedName === "working-directory") {
+      if (!validateDirectoryArg("working-directory", value)) {
+        return SCRIPT_USAGE_EXIT_CODE;
+      }
+    }
+    if (normalizedName === "cache-dir") {
+      let cacheStats;
+      try {
+        cacheStats = fs.statSync(value, { throwIfNoEntry: false });
+      } catch (error) {
+        process.stderr.write(`error: failed to inspect cache-dir: ${value} (${error.message})\n`);
+        return SCRIPT_USAGE_EXIT_CODE;
+      }
+      if (cacheStats !== undefined && !cacheStats.isDirectory()) {
+        process.stderr.write(`error: cache-dir exists but is not a directory: ${value}\n`);
+        return SCRIPT_USAGE_EXIT_CODE;
+      }
+    }
+    if (normalizedName === "config") {
       let configStats;
       try {
         configStats = fs.statSync(value, { throwIfNoEntry: false });
@@ -323,14 +366,17 @@ async function main() {
   }
 }
 
-main()
-  .then((code) => {
-    process.exitCode = code;
-  })
-  .catch((error) => {
-    process.stderr.write(`error: ${error instanceof Error ? error.message : String(error)}\n`);
-    // Argument and syntax problems are usage errors, not runtime failures:
-    // they follow the same exit-code contract as the missing --engine and
-    // bad-path checks above. Failures of the Action itself keep its code.
-    process.exitCode = error instanceof UsageError ? SCRIPT_USAGE_EXIT_CODE : 1;
-  });
+// #810: importing this module (e.g. from a test) must not start a local run.
+if (isDirectExecution(import.meta.url)) {
+  main()
+    .then((code) => {
+      process.exitCode = code;
+    })
+    .catch((error) => {
+      process.stderr.write(`error: ${error instanceof Error ? error.message : String(error)}\n`);
+      // Argument and syntax problems are usage errors, not runtime failures:
+      // they follow the same exit-code contract as the missing --engine and
+      // bad-path checks above. Failures of the Action itself keep its code.
+      process.exitCode = error instanceof UsageError ? SCRIPT_USAGE_EXIT_CODE : 1;
+    });
+}

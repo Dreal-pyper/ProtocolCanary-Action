@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { buildCommentBody, postPullRequestComment } from "../../src/comment";
+import { COMMENT_REQUEST_TIMEOUT_MS, buildCommentBody, postPullRequestComment } from "../../src/comment";
 
 const context = {
   eventName: "pull_request",
@@ -71,7 +71,18 @@ describe("PR comments", () => {
   });
 
   it("skips malformed repository slugs without calling the API", async () => {
-    for (const repository of ["", "no-slash", "/missing-owner", "missing-repo/"]) {
+    for (const repository of [
+      "",
+      "no-slash",
+      "/missing-owner",
+      "missing-repo/",
+      "owner/repo/extra",
+      "owner//repo",
+      "owner/repo/",
+      "/owner/repo",
+      " /repo",
+      "owner/ ",
+    ]) {
       const request = vi.fn();
       await expect(
         postPullRequestComment("summary", "token", { ...context, repository }, request),
@@ -136,6 +147,155 @@ describe("PR comments", () => {
 
     await expect(postPullRequestComment("summary", "token", context, request)).resolves.toBeUndefined();
     expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("attaches an AbortSignal.timeout signal to lookup and write requests", async () => {
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout");
+    try {
+      const request = vi
+        .fn()
+        .mockResolvedValueOnce({ ok: true, json: async () => [] })
+        .mockResolvedValueOnce({ ok: true });
+
+      await postPullRequestComment("summary", "token", context, request);
+
+      expect(timeoutSpy).toHaveBeenCalledTimes(2);
+      expect(timeoutSpy).toHaveBeenNthCalledWith(1, COMMENT_REQUEST_TIMEOUT_MS);
+      expect(timeoutSpy).toHaveBeenNthCalledWith(2, COMMENT_REQUEST_TIMEOUT_MS);
+      expect(request.mock.calls[0]![1]?.signal).toBeInstanceOf(AbortSignal);
+      expect(request.mock.calls[1]![1]?.signal).toBeInstanceOf(AbortSignal);
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+  });
+
+  it("aborts stalled GitHub API requests after the per-request timeout without throwing", async () => {
+    const request = vi.fn((_url: string | URL | Request, init?: RequestInit) => {
+      return new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal;
+        if (signal?.aborted) {
+          reject(signal.reason);
+          return;
+        }
+        signal?.addEventListener("abort", () => {
+          reject(signal.reason);
+        });
+      });
+    });
+
+    await expect(postPullRequestComment("summary", "token", context, request as unknown as typeof fetch, 15)).resolves.toBeUndefined();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls[0]![1]?.signal?.aborted).toBe(true);
+  });
+
+  it("truncates without splitting a UTF-16 surrogate pair at the boundary", () => {
+    const workflow = "Canary";
+    const job = "check";
+    const prefix = `<!-- protocol-canary-pr-comment:v1 -->\n<!-- workflow-job: ${workflow} / ${job} -->\n`;
+    const suffix = "\n\n_Additional report details omitted to fit the comment limit. See the job summary._";
+    const maxContentLength = 60_000 - prefix.length - suffix.length;
+
+    // Place a 2-code-unit emoji ("🚀") right across index (maxContentLength - 1, maxContentLength)
+    const summaryAtBoundary = `${"a".repeat(maxContentLength - 1)}🚀${"b".repeat(100)}`;
+    const bodyAtBoundary = buildCommentBody(summaryAtBoundary, workflow, job);
+
+    expect(bodyAtBoundary.length).toBeLessThanOrEqual(60_000);
+    expect(bodyAtBoundary.endsWith(suffix)).toBe(true);
+    expect(Buffer.from(bodyAtBoundary, "utf8").toString("utf8")).toBe(bodyAtBoundary);
+    expect(bodyAtBoundary).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+    const keptContent = bodyAtBoundary.slice(prefix.length, bodyAtBoundary.length - suffix.length);
+    expect(keptContent).toBe("a".repeat(maxContentLength - 1));
+
+    // When the surrogate pair fits completely before the cut, it is preserved intact
+    const summaryJustBefore = `${"a".repeat(maxContentLength - 2)}🚀${"b".repeat(100)}`;
+    const bodyJustBefore = buildCommentBody(summaryJustBefore, workflow, job);
+    expect(bodyJustBefore.length).toBe(60_000);
+    expect(Buffer.from(bodyJustBefore, "utf8").toString("utf8")).toBe(bodyJustBefore);
+    expect(bodyJustBefore).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+    expect(bodyJustBefore.slice(prefix.length, bodyJustBefore.length - suffix.length)).toBe(
+      `${"a".repeat(maxContentLength - 2)}🚀`,
+    );
+  });
+});
+
+/** True when `text` contains a UTF-16 surrogate code unit without its partner. */
+function hasLoneSurrogate(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const unit = text.charCodeAt(i);
+    if (unit >= 0xd800 && unit <= 0xdbff) {
+      const next = text.charCodeAt(i + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
+      i++;
+    } else if (unit >= 0xdc00 && unit <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Issue #860: truncation must not split a surrogate pair, and a prefix plus
+// suffix that leave no room for the summary must not produce a negative slice.
+describe("buildCommentBody truncation edge cases", () => {
+  const suffix = "\n\n_Additional report details omitted to fit the comment limit. See the job summary._";
+
+  it("does not split an emoji that straddles the truncation boundary", () => {
+    // Find where the body is cut for this identity, then place an emoji so
+    // its high surrogate is the last code unit that would survive.
+    const cut = buildCommentBody("x".repeat(100_000), "Canary", "check").length - suffix.length;
+    const prefixLength = buildCommentBody("", "Canary", "check").length;
+    const keep = cut - prefixLength;
+    const summary = "x".repeat(keep - 1) + "😀" + "y".repeat(1_000);
+
+    const body = buildCommentBody(summary, "Canary", "check");
+
+    expect(hasLoneSurrogate(body)).toBe(false);
+    expect(body.length).toBeLessThanOrEqual(60_000);
+    expect(body.endsWith(suffix)).toBe(true);
+    // The emoji is dropped whole, one code unit short of the limit.
+    expect(body).not.toContain("😀");
+    expect(body.length).toBe(cut - 1 + suffix.length);
+  });
+
+  it("keeps an emoji that fits entirely before the boundary", () => {
+    const cut = buildCommentBody("x".repeat(100_000), "Canary", "check").length - suffix.length;
+    const keep = cut - buildCommentBody("", "Canary", "check").length;
+    const summary = "x".repeat(keep - 2) + "😀" + "y".repeat(1_000);
+
+    const body = buildCommentBody(summary, "Canary", "check");
+
+    expect(hasLoneSurrogate(body)).toBe(false);
+    expect(body).toContain("😀");
+    expect(body.length).toBe(60_000);
+  });
+
+  const prefixFor = (workflow: string): string =>
+    `<!-- protocol-canary-pr-comment:v1 -->\n<!-- workflow-job: ${workflow} / check -->\n`;
+
+  it("leaves no body when the identity prefix and suffix fill the limit", () => {
+    // The prefix fits under the limit, but prefix + suffix does not.
+    const longWorkflow = "W".repeat(59_900);
+    const prefix = prefixFor(longWorkflow);
+    expect(prefix.length).toBeLessThan(60_000);
+    expect(prefix.length + suffix.length).toBeGreaterThan(60_000);
+
+    const body = buildCommentBody("summary text that cannot fit ".repeat(20), longWorkflow, "check");
+
+    expect(body).toBe(prefix + suffix);
+  });
+
+  it("leaves no body when the prefix alone exceeds the limit", () => {
+    const longWorkflow = "W".repeat(70_000);
+
+    const body = buildCommentBody("abc", longWorkflow, "check");
+
+    expect(body).toBe(prefixFor(longWorkflow) + suffix);
+  });
+
+  it("returns short summaries untouched", () => {
+    const body = buildCommentBody("short 😀 report", "Canary", "check");
+
+    expect(body.endsWith("short 😀 report")).toBe(true);
+    expect(body).not.toContain("omitted to fit");
   });
 });
 

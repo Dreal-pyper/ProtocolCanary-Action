@@ -57,8 +57,37 @@ class FakeChild extends EventEmitter {
   }
 }
 
-function fakeSpawn(child: FakeChild): void {
+function fakeSpawn<T extends EventEmitter>(child: T): void {
   spawnMock.mockImplementationOnce(() => child as unknown as ChildProcess);
+}
+
+/**
+ * Child whose `close` waits for both stdout and stderr to close, modelling a
+ * descendant process that inherited the write end and keeps the pipe open
+ * after the direct child dies on SIGKILL (#796).
+ */
+class StreamHoldingChild extends EventEmitter {
+  readonly stdout = new PassThrough();
+  readonly stderr = new PassThrough();
+  readonly signals: NodeJS.Signals[] = [];
+  private streamsLeft = 2;
+
+  constructor() {
+    super();
+    for (const stream of [this.stdout, this.stderr]) {
+      stream.once("close", () => {
+        this.streamsLeft -= 1;
+        if (this.streamsLeft === 0) {
+          this.emit("close", null, "SIGKILL");
+        }
+      });
+    }
+  }
+
+  kill(signal: NodeJS.Signals = "SIGTERM"): boolean {
+    this.signals.push(signal);
+    return true;
+  }
 }
 
 afterEach(() => {
@@ -261,6 +290,29 @@ describe("stdout capture limits (issue #735)", () => {
     const result = await run;
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toBe(safeContent);
+  });
+
+  it("releases stdio on SIGKILL after stdout limit so a grandchild holding an inherited pipe cannot hang runCheck (#796)", async () => {
+    const child = new StreamHoldingChild();
+    fakeSpawn(child);
+
+    const run = runCheck("fake-canary", ["check"], 60_000, { sigkillGraceMs: 30 });
+    const caught = run.catch((e: unknown) => e);
+
+    const overflowChunk = "o".repeat(MAX_STDOUT_CAPTURE_BYTES + 1_000);
+    child.stdout.push(overflowChunk);
+
+    const err = await Promise.race([
+      caught,
+      new Promise<"timed-out-waiting">((resolve) => setTimeout(() => resolve("timed-out-waiting"), 2_000)),
+    ]);
+
+    expect(err).not.toBe("timed-out-waiting");
+    expect(err).toBeInstanceOf(CanaryExecutionFailedError);
+    expect((err as CanaryExecutionFailedError).message).toMatch(/exceeded limit/i);
+    expect(child.signals).toEqual(["SIGTERM", "SIGKILL"]);
+    expect(child.stdout.destroyed).toBe(true);
+    expect(child.stderr.destroyed).toBe(true);
   });
 });
 

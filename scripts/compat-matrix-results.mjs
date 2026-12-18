@@ -1,3 +1,4 @@
+// @ts-check
 import { randomUUID } from "node:crypto";
 import {
   appendFileSync,
@@ -14,6 +15,93 @@ import {
   shouldFailJob,
 } from "./classify-compat.mjs";
 
+/** @typedef {import("./classify-compat.mjs").CellFacts} CellFacts */
+/** @typedef {import("./classify-compat.mjs").ClassifiedCell} ClassifiedCell */
+/** @typedef {import("./classify-compat.mjs").ExpectationEntry} ExpectationEntry */
+/** @typedef {"success"|"failure"|"cancelled"|"skipped"|"unknown"} StepOutcome */
+/** @typedef {"completed"|"failure"|"timeout"|"cancelled"|"skipped"|"unknown"} CheckOutcome */
+/** @typedef {"pass"|"warning"|"fail"|"error"} CheckStatus */
+/** @typedef {Record<string, string | undefined>} CellFactsEnvironment */
+/**
+ * @typedef {Object} GeneratedCellFacts
+ * @property {1} schemaVersion
+ * @property {string} cellId
+ * @property {string} engineRef
+ * @property {string} packRef
+ * @property {number} [protocol]
+ * @property {string|null} engineCommit
+ * @property {string|null} fixturesCommit
+ * @property {string} actionCommit
+ * @property {string} runUrl
+ * @property {string} executionMode
+ * @property {StepOutcome} engineCheckoutOutcome
+ * @property {StepOutcome} fixturesCheckoutOutcome
+ * @property {StepOutcome} buildOutcome
+ * @property {CheckOutcome} checkOutcome
+ * @property {number|null} checkExitCode
+ * @property {CheckStatus|null} actionStatus
+ * @property {"fixture-parse"|null} cliFailureKind
+ * @property {number|null} passed
+ * @property {number|null} failures
+ * @property {number|null} warnings
+ * @property {number|null} errors
+ * @property {number|null} total
+ * @property {number|null} replayedCount
+ * @property {string} firstDiagnostic
+ * @property {boolean} ranNoChecks
+ * @property {string|null} evidenceError
+ * @property {string[]} evidenceFiles
+ * @property {unknown} [wrapper]
+ */
+/**
+ * @typedef {Object} MatrixEntry
+ * @property {string} engine_ref
+ * @property {string} pack_ref
+ * @property {string} cell_id
+ * @property {number} [protocol]
+ */
+/**
+ * @typedef {Object} MatrixWorkflowIssue
+ * @property {string} type
+ * @property {string} reason
+ * @property {string} actionCommit
+ * @property {string} runUrl
+ * @property {"infrastructure"} classification
+ */
+/**
+ * @typedef {Object} MatrixCollectionReport
+ * @property {1} schemaVersion
+ * @property {string} actionCommit
+ * @property {string} runUrl
+ * @property {string} executionMode
+ * @property {number} expectedCellCount
+ * @property {Array<ClassifiedCell & { facts: CellFacts | null }>} cells
+ * @property {MatrixWorkflowIssue[]} issues
+ * @property {boolean} hasFailures
+ * @property {string} table
+ */
+/**
+ * @typedef {Object} ParsedCliReportResult
+ * @property {string} testId
+ * @property {number} protocol
+ * @property {"xdr"|"rpc"|"soroban"} surface
+ * @property {CheckStatus} status
+ * @property {string} summary
+ * @property {string} [details]
+ * @property {number} durationMs
+ * @property {unknown} [source]
+ */
+/**
+ * @typedef {Object} ParsedCliReport
+ * @property {1} schemaVersion
+ * @property {string} toolVersion
+ * @property {number} targetProtocol
+ * @property {{ name: string, type: string }} project
+ * @property {CheckStatus} status
+ * @property {{ total: number, passed: number, failed: number, warnings: number, errors: number, skipped?: number }} counts
+ * @property {ParsedCliReportResult[]} results
+ */
+
 const CHECK_STATUSES = new Set(["pass", "warning", "fail", "error"]);
 const CHECK_OUTCOMES = new Set(["completed", "failure", "timeout", "cancelled", "skipped", "unknown"]);
 const STEP_OUTCOMES = new Set(["success", "failure", "cancelled", "skipped"]);
@@ -24,6 +112,16 @@ const MAX_DIAGNOSTIC_LENGTH = 512;
 const FIXTURE_PARSE_DIAGNOSTIC = /\b(?:invalid (?:soroban |xdr )?fixture(?: body)?|failed to parse fixture|unsupported arg kind)\b/i;
 const CLI_NAME = "compat-matrix-results";
 const EXPECTATIONS_PATH = "docs/compat-expectations.json";
+const CLI_USAGE_HINT = "Usage: node scripts/compat-matrix-results.mjs <cell|collect> [-h|--help]";
+export const CLI_USAGE = `Usage: node scripts/compat-matrix-results.mjs <cell|collect> [options]
+
+Modes:
+  cell      Collect per-cell execution facts into $EVIDENCE_DIR/cell-facts.json
+  collect   Aggregate matrix cell facts into compat-matrix.json and $GITHUB_OUTPUT
+
+Options:
+  -h, --help  Show this help message and exit
+`;
 
 /**
  * #670: a results input file that is missing, unparseable or malformed must
@@ -33,18 +131,45 @@ const EXPECTATIONS_PATH = "docs/compat-expectations.json";
  * the `file=` token keeps the message machine-readable outside the runner.
  */
 class ResultsInputError extends Error {
+  /**
+   * @param {string} filePath
+   * @param {string} code
+   * @param {string} reason
+   */
   constructor(filePath, code, reason) {
     super(reason);
     this.name = "ResultsInputError";
+    /** @type {string} */
     this.filePath = filePath;
+    /** @type {string} */
     this.code = code;
   }
 }
 
+class CliUsageError extends Error {
+  /**
+   * @param {string} reason
+   */
+  constructor(reason) {
+    super(reason);
+    this.name = "CliUsageError";
+    /** @type {string} */
+    this.code = "invalid-arguments";
+  }
+}
+
+/**
+ * @param {unknown} error
+ * @returns {string}
+ */
 function errorMessage(error) {
   return error instanceof Error ? error.message : String(error);
 }
 
+/**
+ * @param {unknown} error
+ * @returns {string | null}
+ */
 function errorCode(error) {
   if (typeof error === "object" && error !== null && "code" in error) {
     const code = error.code;
@@ -53,15 +178,26 @@ function errorCode(error) {
   return null;
 }
 
+/**
+ * @param {unknown} error
+ * @returns {string}
+ */
 function formatCliError(error) {
   const filePath = error instanceof ResultsInputError ? error.filePath : null;
-  const code = error instanceof ResultsInputError ? error.code : "unexpected-error";
+  const code = error instanceof ResultsInputError || error instanceof CliUsageError
+    ? error.code
+    : "unexpected-error";
   const location = filePath === null ? "" : ` file=${filePath}`;
   const where = filePath === null ? "" : ` ${filePath}:`;
   return `::error${location}::${CLI_NAME}: ${code}:${where} ${errorMessage(error)}`;
 }
 
-/** Reads a JSON results input, reporting a missing or unparseable file by path. */
+/**
+ * Reads a JSON results input, reporting a missing or unparseable file by path.
+ *
+ * @param {string} filePath
+ * @returns {unknown}
+ */
 function readResultsInput(filePath) {
   let raw;
   try {
@@ -77,18 +213,34 @@ function readResultsInput(filePath) {
   }
 }
 
+/**
+ * @param {unknown} value
+ * @returns {value is Record<string, unknown>}
+ */
 function isObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/**
+ * @param {unknown} value
+ * @returns {value is string}
+ */
 function nonEmptyString(value) {
   return typeof value === "string" && value.length > 0;
 }
 
+/**
+ * @param {unknown} value
+ * @returns {value is number}
+ */
 function validCount(value) {
-  return Number.isSafeInteger(value) && value >= 0;
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
+/**
+ * @param {string} filePath
+ * @returns {string}
+ */
 function readText(filePath) {
   try {
     return readFileSync(filePath, "utf8");
@@ -97,6 +249,10 @@ function readText(filePath) {
   }
 }
 
+/**
+ * @param {string} filePath
+ * @returns {number | null}
+ */
 function parseExitCode(filePath) {
   const value = readText(filePath).trim();
   if (!/^-?\d+$/.test(value)) return null;
@@ -104,10 +260,15 @@ function parseExitCode(filePath) {
   return Number.isSafeInteger(parsed) ? parsed : null;
 }
 
+/**
+ * @param {string} reportPath
+ * @returns {{ report: ParsedCliReport, error?: undefined } | { error: string, report?: undefined }}
+ */
 function parseCliReport(reportPath) {
   const raw = readText(reportPath);
   if (!raw.trim()) return { error: "The CLI report is missing or empty." };
 
+  /** @type {unknown} */
   let report;
   try {
     report = JSON.parse(raw);
@@ -118,17 +279,20 @@ function parseCliReport(reportPath) {
   if (!isObject(report)) return { error: "The CLI report must be a JSON object." };
   if (report.schemaVersion !== 1) return { error: "The CLI report has an unsupported or missing schemaVersion." };
   if (!nonEmptyString(report.toolVersion)) return { error: "The CLI report has a missing or invalid toolVersion." };
-  if (!Number.isSafeInteger(report.targetProtocol) || report.targetProtocol < 1) {
+  if (typeof report.targetProtocol !== "number" || !Number.isSafeInteger(report.targetProtocol) || report.targetProtocol < 1) {
     return { error: "The CLI report has a missing or invalid targetProtocol." };
   }
   if (
     !isObject(report.project) ||
     !nonEmptyString(report.project.name) ||
+    typeof report.project.type !== "string" ||
     !PROJECT_TYPES.has(report.project.type)
   ) {
     return { error: "The CLI report has a missing or invalid project object." };
   }
-  if (!CHECK_STATUSES.has(report.status)) return { error: "The CLI report has a missing or invalid status." };
+  if (typeof report.status !== "string" || !CHECK_STATUSES.has(report.status)) {
+    return { error: "The CLI report has a missing or invalid status." };
+  }
   if (!isObject(report.counts)) return { error: "The CLI report has a missing or invalid counts object." };
   if (!Array.isArray(report.results)) return { error: "The CLI report has a missing or invalid results array." };
 
@@ -140,50 +304,61 @@ function parseCliReport(reportPath) {
   if (report.counts.skipped !== undefined && !validCount(report.counts.skipped)) {
     return { error: "The CLI report has an invalid counts.skipped value." };
   }
-  if (report.counts.total !== report.results.length) {
+  const counts = /** @type {ParsedCliReport["counts"]} */ (report.counts);
+  if (counts.total !== report.results.length) {
     return { error: "The CLI report counts.total does not match the number of result entries." };
   }
-  if (report.counts.passed + report.counts.failed + report.counts.warnings + report.counts.errors !== report.counts.total) {
+  if (counts.passed + counts.failed + counts.warnings + counts.errors !== counts.total) {
     return { error: "The CLI report outcome counts do not add up to counts.total." };
   }
   if (report.results.some((result) => (
     !isObject(result) ||
     !nonEmptyString(result.testId) ||
+    typeof result.protocol !== "number" ||
     !Number.isSafeInteger(result.protocol) ||
     result.protocol < 1 ||
+    typeof result.surface !== "string" ||
     !RESULT_SURFACES.has(result.surface) ||
+    typeof result.status !== "string" ||
     !CHECK_STATUSES.has(result.status) ||
     !nonEmptyString(result.summary) ||
+    typeof result.durationMs !== "number" ||
     !Number.isSafeInteger(result.durationMs) ||
     result.durationMs < 0
   ))) {
     return { error: "The CLI report contains a malformed result entry or an unknown result value." };
   }
 
+  const parsedResults = /** @type {ParsedCliReportResult[]} */ (report.results);
   const countsByStatus = { pass: 0, warning: 0, fail: 0, error: 0 };
-  for (const result of report.results) countsByStatus[result.status] += 1;
+  for (const result of parsedResults) countsByStatus[result.status] += 1;
   if (
-    countsByStatus.pass !== report.counts.passed ||
-    countsByStatus.warning !== report.counts.warnings ||
-    countsByStatus.fail !== report.counts.failed ||
-    countsByStatus.error !== report.counts.errors
+    countsByStatus.pass !== counts.passed ||
+    countsByStatus.warning !== counts.warnings ||
+    countsByStatus.fail !== counts.failed ||
+    countsByStatus.error !== counts.errors
   ) {
     return { error: "The CLI report outcome counts do not match the result entries." };
   }
-  const statusFromCounts = report.counts.errors > 0
+  const statusFromCounts = counts.errors > 0
     ? "error"
-    : report.counts.failed > 0
+    : counts.failed > 0
       ? "fail"
-      : report.counts.warnings > 0
+      : counts.warnings > 0
         ? "warning"
         : "pass";
   if (report.status !== statusFromCounts) {
     return { error: "The CLI report status does not match its outcome counts." };
   }
 
-  return { report };
+  return { report: /** @type {ParsedCliReport} */ (/** @type {unknown} */ (report)) };
 }
 
+/**
+ * @param {ParsedCliReport | undefined} report
+ * @param {string} stderr
+ * @returns {string}
+ */
 function firstDiagnostic(report, stderr) {
   if (report) {
     for (const result of report.results) {
@@ -191,7 +366,7 @@ function firstDiagnostic(report, stderr) {
         const detail = typeof result.details === "string" ? result.details : "";
         const summary = typeof result.summary === "string" ? result.summary : "";
         const message = detail || summary;
-        if (message.trim()) return message.trim().split(/\r?\n/, 1)[0].slice(0, MAX_DIAGNOSTIC_LENGTH);
+        if (message.trim()) return (message.trim().split(/\r?\n/, 1)[0] ?? "").slice(0, MAX_DIAGNOSTIC_LENGTH);
       }
     }
   }
@@ -200,21 +375,42 @@ function firstDiagnostic(report, stderr) {
   return (failureLine ?? stderrLines[0] ?? "").slice(0, MAX_DIAGNOSTIC_LENGTH);
 }
 
+/**
+ * @param {number | null} exitCode
+ * @param {boolean} hasReport
+ * @param {string} stderr
+ * @returns {"fixture-parse" | null}
+ */
 function cliFailureKind(exitCode, hasReport, stderr) {
   if (hasReport || exitCode === null || exitCode === 0) return null;
   return FIXTURE_PARSE_DIAGNOSTIC.test(stderr) ? "fixture-parse" : null;
 }
 
+/**
+ * @param {string | undefined} value
+ * @returns {StepOutcome}
+ */
 function normalizedStepOutcome(value) {
-  return STEP_OUTCOMES.has(value) ? value : "unknown";
+  if (value !== undefined && STEP_OUTCOMES.has(value)) {
+    return /** @type {StepOutcome} */ (value);
+  }
+  return "unknown";
 }
 
+/**
+ * @param {string | undefined} value
+ * @returns {string | null}
+ */
 function normalizedCommit(value) {
   return typeof value === "string" && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(value)
     ? value.toLowerCase()
     : null;
 }
 
+/**
+ * @param {unknown} value
+ * @returns {{ protocol: number; error: string | null }}
+ */
 function parseProtocolValue(value) {
   if (value === undefined || value === null || String(value).trim() === "") {
     return { protocol: 28, error: null };
@@ -226,7 +422,13 @@ function parseProtocolValue(value) {
   return { protocol: 28, error: `Unsupported protocol ${JSON.stringify(text)}; expected 28 or 30.` };
 }
 
+/**
+ * @param {string} evidenceDir
+ * @param {Record<string, string | undefined>} env
+ * @param {number} protocol
+ */
 function readWrapperFacts(evidenceDir, env, protocol) {
+  /** @type {string[]} */
   let names = [];
   try {
     names = readdirSync(evidenceDir).filter((name) => name.startsWith("wrapper-"));
@@ -275,8 +477,14 @@ function readWrapperFacts(evidenceDir, env, protocol) {
   };
 }
 
+/**
+ * @param {any} facts
+ * @param {any} expectations
+ * @returns {{ classification: import("./classify-compat.mjs").CellClassification; reason: string; evidence: string }}
+ */
 function classifyWrapperCell(facts, expectations) {
   const wrapper = facts.wrapper;
+  /** @param {string} reason @returns {{ classification: import("./classify-compat.mjs").CellClassification; reason: string; evidence: string }} */
   const infra = (reason) => ({
     classification: "infrastructure",
     reason: `Action-wrapper: ${reason}`,
@@ -287,7 +495,9 @@ function classifyWrapperCell(facts, expectations) {
   if (wrapper.evidenceError) return infra(`evidence is incomplete: ${wrapper.evidenceError}`);
   if (wrapper.exitCode === null) return infra("exit code is missing or malformed.");
   if (!wrapper.summaryWritten) return infra("job summary was not written.");
-  if (!CHECK_STATUSES.has(wrapper.reportStatus)) return infra("report status is missing or invalid.");
+  if (typeof wrapper.reportStatus !== "string" || !CHECK_STATUSES.has(wrapper.reportStatus)) {
+    return infra("report status is missing or invalid.");
+  }
   for (const field of ["passed", "failures", "warnings", "errors", "total"]) {
     if (!validCount(wrapper[field])) return infra(`invalid ${field} count.`);
   }
@@ -317,6 +527,10 @@ function classifyWrapperCell(facts, expectations) {
   };
 }
 
+/**
+ * @param {string} directory
+ * @returns {string[]}
+ */
 function readEvidenceFiles(directory) {
   try {
     return readdirSync(directory, { withFileTypes: true })
@@ -328,6 +542,12 @@ function readEvidenceFiles(directory) {
   }
 }
 
+/**
+ * Builds the structured compatibility cell facts object from step environment and evidence files.
+ *
+ * @param {{ env?: CellFactsEnvironment, evidenceDir: string }} options
+ * @returns {GeneratedCellFacts}
+ */
 export function createCellFacts({ env = process.env, evidenceDir }) {
   if (!nonEmptyString(evidenceDir)) throw new Error("An evidence directory is required");
   mkdirSync(evidenceDir, { recursive: true });
@@ -340,6 +560,7 @@ export function createCellFacts({ env = process.env, evidenceDir }) {
   const protocolInfo = parseProtocolValue(env.PROTOCOL);
   const diagnostic = firstDiagnostic(report, stderr);
   const checkStepOutcome = env.CHECK_OUTCOME ?? "unknown";
+  /** @type {CheckOutcome} */
   let checkOutcome = "unknown";
   if (exitCode === 124 || exitCode === 137 || exitCode === 143) checkOutcome = "timeout";
   else if (checkStepOutcome === "cancelled") checkOutcome = "cancelled";
@@ -349,6 +570,7 @@ export function createCellFacts({ env = process.env, evidenceDir }) {
   else if (checkStepOutcome === "success") checkOutcome = "failure";
 
   const buildOutcome = normalizedStepOutcome(env.BUILD_OUTCOME ?? "unknown");
+  /** @type {GeneratedCellFacts} */
   const facts = {
     schemaVersion: 1,
     cellId: env.CELL_ID ?? "",
@@ -394,12 +616,25 @@ export function createCellFacts({ env = process.env, evidenceDir }) {
   return facts;
 }
 
+/**
+ * Generates and writes `cell-facts.json` into `options.evidenceDir`.
+ *
+ * @param {{ env?: CellFactsEnvironment, evidenceDir: string }} options
+ * @returns {GeneratedCellFacts}
+ */
 export function writeCellFacts(options) {
   const facts = createCellFacts(options);
   writeFileSync(path.join(options.evidenceDir, "cell-facts.json"), `${JSON.stringify(facts, null, 2)}\n`, "utf8");
   return facts;
 }
 
+/**
+ * @param {string} type
+ * @param {string} reason
+ * @param {string} actionCommit
+ * @param {string} runUrl
+ * @returns {MatrixWorkflowIssue}
+ */
 function workflowIssue(type, reason, actionCommit, runUrl) {
   return {
     type,
@@ -410,13 +645,19 @@ function workflowIssue(type, reason, actionCommit, runUrl) {
   };
 }
 
+/**
+ * @param {string | { include: Array<{ engine_ref: string, pack_ref: string, cell_id: string }> }} matrixJson
+ * @returns {MatrixEntry[]}
+ */
 function readMatrix(matrixJson) {
+  /** @type {unknown} */
   const value = typeof matrixJson === "string" ? JSON.parse(matrixJson) : matrixJson;
   if (!isObject(value) || !Array.isArray(value.include) || value.include.length === 0) {
     throw new Error("The prepared matrix is missing or has no include cells.");
   }
   const seenIds = new Set();
   const seenPairs = new Set();
+  /** @type {Array<MatrixEntry & { protocol: number }>} */
   const normalized = [];
   for (const cell of value.include) {
     if (
@@ -436,11 +677,24 @@ function readMatrix(matrixJson) {
     }
     seenIds.add(cell.cell_id);
     seenPairs.add(pair);
-    normalized.push({ ...cell, protocol: protocolInfo.protocol });
+    normalized.push({
+      ...cell,
+      engine_ref: cell.engine_ref,
+      pack_ref: cell.pack_ref,
+      cell_id: cell.cell_id,
+      protocol: protocolInfo.protocol,
+    });
   }
   return normalized;
 }
 
+/**
+ * @param {unknown} facts
+ * @param {MatrixEntry} expected
+ * @param {string} actionCommit
+ * @param {string} artifactDirectory
+ * @returns {string | undefined}
+ */
 function validateCellFacts(facts, expected, actionCommit, artifactDirectory) {
   if (!isObject(facts)) return "The artifact facts must be a JSON object.";
   if (facts.schemaVersion !== 1) return "The artifact facts have an unsupported or missing schemaVersion.";
@@ -462,7 +716,12 @@ function validateCellFacts(facts, expected, actionCommit, artifactDirectory) {
   if (facts.executionMode !== "offline-xdr") {
     return "The artifact has a missing or unsupported execution mode.";
   }
-  if (!STEP_OUTCOMES.has(facts.engineCheckoutOutcome) || !STEP_OUTCOMES.has(facts.fixturesCheckoutOutcome)) {
+  if (
+    typeof facts.engineCheckoutOutcome !== "string" ||
+    typeof facts.fixturesCheckoutOutcome !== "string" ||
+    !STEP_OUTCOMES.has(facts.engineCheckoutOutcome) ||
+    !STEP_OUTCOMES.has(facts.fixturesCheckoutOutcome)
+  ) {
     return "The artifact has missing or malformed checkout outcomes.";
   }
   if (
@@ -477,15 +736,19 @@ function validateCellFacts(facts, expected, actionCommit, artifactDirectory) {
   if (facts.fixturesCheckoutOutcome === "success" && facts.fixturesCommit === null) {
     return "The Fixtures checkout succeeded but its commit SHA is missing.";
   }
-  if (!STEP_OUTCOMES.has(facts.buildOutcome)) return "The artifact has a missing or malformed build outcome.";
-  if (!CHECK_OUTCOMES.has(facts.checkOutcome)) return "The artifact has a missing or malformed check outcome.";
-  if (facts.checkExitCode !== null && !Number.isSafeInteger(facts.checkExitCode)) {
+  if (typeof facts.buildOutcome !== "string" || !STEP_OUTCOMES.has(facts.buildOutcome)) {
+    return "The artifact has a missing or malformed build outcome.";
+  }
+  if (typeof facts.checkOutcome !== "string" || !CHECK_OUTCOMES.has(facts.checkOutcome)) {
+    return "The artifact has a missing or malformed check outcome.";
+  }
+  if (facts.checkExitCode !== null && (typeof facts.checkExitCode !== "number" || !Number.isSafeInteger(facts.checkExitCode))) {
     return "The artifact has a malformed CLI exit code.";
   }
   if (facts.checkOutcome === "completed" && facts.checkExitCode === null) {
     return "The artifact is missing the CLI exit code.";
   }
-  if (facts.actionStatus !== null && !CHECK_STATUSES.has(facts.actionStatus)) {
+  if (facts.actionStatus !== null && (typeof facts.actionStatus !== "string" || !CHECK_STATUSES.has(facts.actionStatus))) {
     return "The artifact has a missing or malformed CLI status.";
   }
   if (facts.cliFailureKind !== null && facts.cliFailureKind !== "fixture-parse") {
@@ -512,6 +775,7 @@ function validateCellFacts(facts, expected, actionCommit, artifactDirectory) {
   if (new Set(facts.evidenceFiles).size !== facts.evidenceFiles.length) {
     return "The artifact evidenceFiles list contains duplicate names.";
   }
+  /** @type {string[]} */
   let actualFiles;
   try {
     const entries = readdirSync(artifactDirectory, { withFileTypes: true });
@@ -553,6 +817,13 @@ function validateCellFacts(facts, expected, actionCommit, artifactDirectory) {
   return undefined;
 }
 
+/**
+ * @param {MatrixEntry} expected
+ * @param {string} actionCommit
+ * @param {string} runUrl
+ * @param {string} reason
+ * @returns {ClassifiedCell & { facts: null }}
+ */
 function infrastructureCell(expected, actionCommit, runUrl, reason) {
   return {
     engineRef: expected.engine_ref,
@@ -566,6 +837,10 @@ function infrastructureCell(expected, actionCommit, runUrl, reason) {
   };
 }
 
+/**
+ * @param {unknown} value
+ * @returns {ExpectationEntry[]}
+ */
 function loadExpectations(value) {
   if (!Array.isArray(value)) throw new Error("The compatibility expectations file must contain a JSON array.");
   for (const [index, expectation] of value.entries()) {
@@ -573,6 +848,7 @@ function loadExpectations(value) {
       !isObject(expectation) ||
       !nonEmptyString(expectation.engineRef) ||
       !nonEmptyString(expectation.packRef) ||
+      typeof expectation.expectedStatus !== "string" ||
       !["fail", "error", "execution-failed", "warning"].includes(expectation.expectedStatus) ||
       !nonEmptyString(expectation.failureSignature) ||
       !nonEmptyString(expectation.runUrl) ||
@@ -582,9 +858,24 @@ function loadExpectations(value) {
       throw new Error(`The compatibility expectations entry at index ${index} is malformed.`);
     }
   }
-  return value;
+  return /** @type {ExpectationEntry[]} */ (value);
 }
 
+/**
+ * Collects and classifies compatibility matrix cell artifacts and workflow issues.
+ *
+ * @param {{
+ *   matrixJson: string | { include: Array<{ engine_ref: string, pack_ref: string, cell_id: string }> },
+ *   prepareResult: string,
+ *   matrixResult: string,
+ *   artifactRoot?: string | undefined,
+ *   expectations?: readonly ExpectationEntry[] | unknown,
+ *   actionCommit?: string,
+ *   runUrl?: string,
+ *   executionMode?: string,
+ * }} options
+ * @returns {MatrixCollectionReport}
+ */
 export function collectResults({
   matrixJson,
   prepareResult,
@@ -595,8 +886,11 @@ export function collectResults({
   runUrl = "",
   executionMode = "",
 }) {
+  /** @type {MatrixWorkflowIssue[]} */
   const issues = [];
+  /** @type {Array<ClassifiedCell & { facts: CellFacts | null }>} */
   const cells = [];
+  /** @type {MatrixEntry[]} */
   let matrix = [];
 
   if (prepareResult !== "success") {
@@ -612,6 +906,7 @@ export function collectResults({
     issues.push(workflowIssue("matrix-input", error instanceof Error ? error.message : String(error), actionCommit, runUrl));
   }
 
+  /** @type {ExpectationEntry[]} */
   let checkedExpectations;
   try {
     checkedExpectations = loadExpectations(expectations);
@@ -637,6 +932,7 @@ export function collectResults({
       continue;
     }
 
+    /** @type {unknown} */
     let facts;
     try {
       facts = JSON.parse(raw);
@@ -656,18 +952,19 @@ export function collectResults({
       continue;
     }
 
-    const classified = classifyCell(facts, checkedExpectations);
-    if (facts.wrapper) {
-      const wrapperClassified = classifyWrapperCell(facts, checkedExpectations);
+    const validFacts = /** @type {CellFacts & { wrapper?: unknown }} */ (facts);
+    const classified = classifyCell(validFacts, checkedExpectations);
+    if (validFacts.wrapper) {
+      const wrapperClassified = classifyWrapperCell(validFacts, checkedExpectations);
       cells.push({
         ...classified,
         wrapperClassification: wrapperClassified.classification,
         wrapperReason: wrapperClassified.reason,
         wrapperEvidence: wrapperClassified.evidence,
-        facts,
+        facts: validFacts,
       });
     } else {
-      cells.push({ ...classified, facts });
+      cells.push({ ...classified, facts: validFacts });
     }
   }
 
@@ -691,7 +988,7 @@ export function collectResults({
     issues.length > 0 ||
     cells.some((cell) =>
       shouldFailJob(cell.classification) ||
-      (cell.wrapperClassification !== undefined && shouldFailJob(cell.wrapperClassification)),
+      (cell.wrapperClassification !== undefined && cell.wrapperClassification !== null && shouldFailJob(cell.wrapperClassification)),
     );
   return {
     schemaVersion: 1,
@@ -709,7 +1006,7 @@ export function collectResults({
         packRef: issue.type,
         actionCommit: issue.actionCommit,
         runUrl: issue.runUrl,
-        classification: "infrastructure",
+        classification: /** @type {"infrastructure"} */ ("infrastructure"),
         reason: issue.reason,
         evidence: issue.runUrl,
       })),
@@ -717,6 +1014,13 @@ export function collectResults({
   };
 }
 
+/**
+ * Appends `TABLE` and `HAS_FAILURES` outputs to `outputPath` (`GITHUB_OUTPUT`).
+ *
+ * @param {MatrixCollectionReport} report
+ * @param {string | undefined} outputPath
+ * @returns {void}
+ */
 export function writeCollectionOutputs(report, outputPath) {
   if (!nonEmptyString(outputPath)) throw new Error("GITHUB_OUTPUT is required to publish compatibility results");
   let delimiter = `COMPAT_${randomUUID().replaceAll("-", "")}`;
@@ -724,6 +1028,10 @@ export function writeCollectionOutputs(report, outputPath) {
   appendFileSync(outputPath, `TABLE<<${delimiter}\n${report.table}\n${delimiter}\nHAS_FAILURES=${String(report.hasFailures)}\n`, "utf8");
 }
 
+/**
+ * @param {string} filePath
+ * @returns {ExpectationEntry[]}
+ */
 function readExpectationsFile(filePath) {
   try {
     return loadExpectations(readResultsInput(filePath));
@@ -734,13 +1042,15 @@ function readExpectationsFile(filePath) {
 }
 
 function runCellCli() {
-  const evidenceDir = process.env.EVIDENCE_DIR;
+  const evidenceDir = process.env.EVIDENCE_DIR ?? "";
   const facts = writeCellFacts({ env: process.env, evidenceDir });
   console.log(`Wrote cell facts for ${facts.cellId || "an unidentified cell"}.`);
 }
 
 function runCollectCli() {
+  /** @type {ExpectationEntry[]} */
   let expectations = [];
+  /** @type {unknown} */
   let inputError;
   try {
     expectations = readExpectationsFile(EXPECTATIONS_PATH);
@@ -749,7 +1059,7 @@ function runCollectCli() {
   }
   const expectationsError = inputError === undefined ? undefined : errorMessage(inputError);
 
-  let report = collectResults({
+  const report = collectResults({
     matrixJson: process.env.MATRIX_JSON ?? "",
     prepareResult: process.env.PREPARE_RESULT ?? "unknown",
     matrixResult: process.env.MATRIX_RESULT ?? "unknown",
@@ -769,7 +1079,7 @@ function runCollectCli() {
         packRef: issue.type,
         actionCommit: issue.actionCommit,
         runUrl: issue.runUrl,
-        classification: "infrastructure",
+        classification: /** @type {"infrastructure"} */ ("infrastructure"),
         reason: issue.reason,
         evidence: issue.runUrl,
       })),
@@ -788,11 +1098,45 @@ function runCollectCli() {
   }
 }
 
+/**
+ * @param {string[]} [argv]
+ * @returns {{ help: true; mode: null } | { help: false; mode: "cell" | "collect" }}
+ */
+export function parseCliArgs(argv = process.argv.slice(2)) {
+  /** @type {"cell" | "collect" | undefined} */
+  let mode;
+  for (const arg of argv) {
+    if (arg === "--help" || arg === "-h") {
+      return { help: true, mode: null };
+    }
+    if (arg.startsWith("-")) {
+      throw new CliUsageError(`Unknown option "${arg}". ${CLI_USAGE_HINT}`);
+    }
+    if (mode === undefined) {
+      if (arg !== "cell" && arg !== "collect") {
+        throw new CliUsageError(`Expected 'cell' or 'collect' mode, got "${arg}". ${CLI_USAGE_HINT}`);
+      }
+      mode = arg;
+      continue;
+    }
+    throw new CliUsageError(`Unexpected positional argument "${arg}". ${CLI_USAGE_HINT}`);
+  }
+  if (mode === undefined) {
+    throw new CliUsageError(`Expected 'cell' or 'collect' mode. ${CLI_USAGE_HINT}`);
+  }
+  return { help: false, mode };
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    if (process.argv[2] === "cell") runCellCli();
-    else if (process.argv[2] === "collect") runCollectCli();
-    else throw new Error("Expected 'cell' or 'collect' mode.");
+    const parsed = parseCliArgs(process.argv.slice(2));
+    if (parsed.help) {
+      console.log(CLI_USAGE.trimEnd());
+    } else if (parsed.mode === "cell") {
+      runCellCli();
+    } else {
+      runCollectCli();
+    }
   } catch (error) {
     console.error(formatCliError(error));
     process.exitCode = 1;

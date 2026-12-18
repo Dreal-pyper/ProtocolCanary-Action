@@ -3,8 +3,9 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
+
+import { isDirectExecution } from "./is-direct-execution.mjs";
 
 export const ALLOWLIST_FILE = ".licenses-allowlist.json";
 
@@ -93,19 +94,46 @@ export function loadAllowlist(cwd = process.cwd(), fileName = ALLOWLIST_FILE) {
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     throw new Error(`Invalid allowlist ${allowlistPath}: expected a JSON object.`);
   }
-  if (parsed.allowedLicenses !== undefined && !Array.isArray(parsed.allowedLicenses)) {
+  if (parsed.$schema !== undefined && typeof parsed.$schema !== "string") {
+    throw new Error(`Invalid allowlist ${allowlistPath}: $schema must be a string.`);
+  }
+  if (parsed.description !== undefined && typeof parsed.description !== "string") {
+    throw new Error(`Invalid allowlist ${allowlistPath}: description must be a string.`);
+  }
+  if (!Array.isArray(parsed.allowedLicenses)) {
     throw new Error(`Invalid allowlist ${allowlistPath}: allowedLicenses must be an array.`);
   }
-  if (parsed.allowedLicenses?.some((value) => typeof value !== "string")) {
+  if (parsed.allowedLicenses.some((/** @type {unknown} */ value) => typeof value !== "string")) {
     throw new Error(`Invalid allowlist ${allowlistPath}: allowedLicenses entries must be strings.`);
   }
-  if (
-    parsed.packageExceptions !== undefined &&
-    (typeof parsed.packageExceptions !== "object" ||
+  if (parsed.allowedLicenses.some((/** @type {string} */ value) => value.trim() === "")) {
+    throw new Error(`Invalid allowlist ${allowlistPath}: allowedLicenses entries must not be empty.`);
+  }
+  if (parsed.packageExceptions !== undefined) {
+    if (
+      typeof parsed.packageExceptions !== "object" ||
       parsed.packageExceptions === null ||
-      Array.isArray(parsed.packageExceptions))
-  ) {
-    throw new Error(`Invalid allowlist ${allowlistPath}: packageExceptions must be an object.`);
+      Array.isArray(parsed.packageExceptions)
+    ) {
+      throw new Error(`Invalid allowlist ${allowlistPath}: packageExceptions must be an object.`);
+    }
+    for (const [pkgKey, entry] of Object.entries(parsed.packageExceptions)) {
+      if (pkgKey.trim() === "") {
+        throw new Error(`Invalid allowlist ${allowlistPath}: packageExceptions keys must not be empty.`);
+      }
+      if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+        throw new Error(`Invalid allowlist ${allowlistPath}: packageExceptions.${pkgKey} must be an object.`);
+      }
+      if (typeof entry.license !== "string") {
+        throw new Error(`Invalid allowlist ${allowlistPath}: packageExceptions.${pkgKey}.license must be a string.`);
+      }
+      if (entry.license.trim() === "") {
+        throw new Error(`Invalid allowlist ${allowlistPath}: packageExceptions.${pkgKey}.license must not be empty.`);
+      }
+      if (entry.reason !== undefined && typeof entry.reason !== "string") {
+        throw new Error(`Invalid allowlist ${allowlistPath}: packageExceptions.${pkgKey}.reason must be a string.`);
+      }
+    }
   }
   return parsed;
 }
@@ -158,13 +186,51 @@ export function resolveInstalledPackage(name, parentDir) {
  */
 export function getDependencyTree(cwd = process.cwd()) {
   const npmCmd = process.platform === "win32" ? "npm.cmd" : "npm";
-  const stdout = execFileSync(npmCmd, ["ls", "--package-lock-only", "--omit=dev", "--json", "--all"], {
-    cwd,
-    encoding: "utf8",
-    maxBuffer: 20 * 1024 * 1024,
-    shell: process.platform === "win32",
-  });
-  return JSON.parse(stdout);
+  let stdout;
+  try {
+    stdout = execFileSync(npmCmd, ["ls", "--package-lock-only", "--omit=dev", "--json", "--all"], {
+      cwd,
+      encoding: "utf8",
+      maxBuffer: 20 * 1024 * 1024,
+      shell: process.platform === "win32",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch (error) {
+    const err = /** @type {NodeJS.ErrnoException & { status?: number | null, signal?: string | null, stderr?: string | Buffer }} */ (
+      error
+    );
+    const statusDetail =
+      typeof err?.status === "number"
+        ? `exit code ${err.status}`
+        : typeof err?.signal === "string"
+          ? `signal ${err.signal}`
+          : typeof err?.code === "string"
+            ? err.code
+            : "unknown failure";
+    const rawStderr =
+      typeof err?.stderr === "string"
+        ? err.stderr
+        : Buffer.isBuffer(err?.stderr)
+          ? err.stderr.toString("utf8")
+          : "";
+    const stderrDetail = rawStderr.trim();
+    const fallbackMessage = err instanceof Error ? err.message : String(err);
+    const detail = stderrDetail !== "" ? stderrDetail : fallbackMessage;
+    throw new Error(`Failed to collect production dependency tree via npm ls (${statusDetail}): ${detail}`);
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch (error) {
+    throw new Error(
+      `Failed to parse npm ls output as JSON: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error("Invalid npm ls output: expected a JSON object.");
+  }
+  return parsed;
 }
 
 /**
@@ -324,7 +390,7 @@ export function formatAuditSummary(audit) {
  * @param {AuditResult} audit
  * @param {string} [allowlistFile]
  */
-export function formatViolationReport(audit, allowlistFile = ALLOWLIST_FILE) {
+export function formatViolationReport(audit, _allowlistFile = ALLOWLIST_FILE) {
   const lines = [`❌ Found ${audit.violations.length} license violation(s) in production dependencies:`];
   for (const violation of audit.violations) {
     lines.push(`  - ${violation.package}@${violation.version} (License: ${violation.license})`);
@@ -354,7 +420,15 @@ export function checkLicenses(options = {}) {
     return 1;
   }
 
-  const audit = auditDependencyTree(getDependencyTree(cwd), allowlist, {
+  let tree;
+  try {
+    tree = getDependencyTree(cwd);
+  } catch (error) {
+    console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
+    return 1;
+  }
+
+  const audit = auditDependencyTree(tree, allowlist, {
     fromDir: cwd,
     allowlistFile,
   });
@@ -370,11 +444,7 @@ export function checkLicenses(options = {}) {
 }
 
 // CLI execution check: importing this module for unit tests must not run the audit.
-const isDirectExecution =
-  process.argv[1] !== undefined &&
-  fileURLToPath(import.meta.url) === path.resolve(process.argv[1]);
-
-if (isDirectExecution) {
+if (isDirectExecution(import.meta.url)) {
   const exitCode = checkLicenses();
   if (exitCode !== 0) {
     process.exit(exitCode);

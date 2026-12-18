@@ -26,6 +26,9 @@ jobs:
   schema-sync:
     name: Compare pinned report schema with Protocol-Canary main
     runs-on: ubuntu-latest
+    # #825: a checkout, one curl download and a byte comparison. Five minutes
+    # leaves ample headroom while bounding a hung download.
+    timeout-minutes: 5
     permissions:
       contents: read
     steps:

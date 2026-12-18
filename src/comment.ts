@@ -2,6 +2,27 @@ import * as core from "@actions/core";
 
 const MARKER = "<!-- protocol-canary-pr-comment:v1 -->";
 const LIMIT = 60_000;
+/** Default per-request timeout for GitHub PR comment API calls (10s). */
+export const COMMENT_REQUEST_TIMEOUT_MS = 10_000;
+
+/**
+ * Slices `text` to at most `maxLength` UTF-16 code units without splitting a
+ * trailing high surrogate (`0xD800..0xDBFF`) from its pair.
+ */
+function sliceSurrogateSafe(text: string, maxLength: number): string {
+  if (maxLength <= 0) {
+    return "";
+  }
+  if (text.length <= maxLength) {
+    return text;
+  }
+  let end = maxLength;
+  const lastCode = text.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return text.slice(0, end);
+}
 
 /**
  * Event and repository facts that decide whether and where a pull request
@@ -39,7 +60,11 @@ export function buildCommentBody(summary: string, workflow: string, job: string)
   const identity = `${workflow} / ${job}`.replace(/[\r\n<>]/g, " ");
   const prefix = `${MARKER}\n<!-- workflow-job: ${identity} -->\n`;
   const suffix = "\n\n_Additional report details omitted to fit the comment limit. See the job summary._";
-  return prefix + (prefix.length + safe.length <= LIMIT ? safe : safe.slice(0, LIMIT - prefix.length - suffix.length) + suffix);
+  if (prefix.length + safe.length <= LIMIT) {
+    return prefix + safe;
+  }
+  const maxContentLength = Math.max(0, LIMIT - prefix.length - suffix.length);
+  return prefix + sliceSurrogateSafe(safe, maxContentLength) + suffix;
 }
 
 /**
@@ -59,14 +84,14 @@ export function buildCommentBody(summary: string, workflow: string, job: string)
  * @param token GitHub token sent as a bearer token to `api.github.com`.
  * @param context Event and repository facts, see {@link CommentContext}.
  * @param request Fetch implementation, injectable for tests.
+ * @param requestTimeoutMs Per-request timeout in milliseconds.
  */
-const COMMENT_REQUEST_TIMEOUT_MS = 15_000;
-
 export async function postPullRequestComment(
   summary: string,
   token: string | undefined,
   context: CommentContext,
   request: typeof fetch = fetch,
+  requestTimeoutMs: number = COMMENT_REQUEST_TIMEOUT_MS,
 ): Promise<void> {
   if (context.eventName !== "pull_request" || context.pullRequest === undefined) {
     core.info("PR comment skipped: not a pull_request event.");
@@ -105,7 +130,7 @@ export async function postPullRequestComment(
     for (let page = 1; page <= 10 && !existing; page++) {
       const response = await request(`${base}/issues/${context.pullRequest}/comments?per_page=100&page=${page}`, {
         headers,
-        signal: AbortSignal.timeout(COMMENT_REQUEST_TIMEOUT_MS),
+        signal: AbortSignal.timeout(requestTimeoutMs),
       });
       if (!response.ok) throw new Error(`GitHub API HTTP ${response.status}`);
       const comments = (await response.json()) as { id: number; body?: string; user?: { login?: string; type?: string } }[];
@@ -117,7 +142,7 @@ export async function postPullRequestComment(
       method: existing ? "PATCH" : "POST",
       headers,
       body: JSON.stringify({ body }),
-      signal: AbortSignal.timeout(COMMENT_REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(requestTimeoutMs),
     });
     if (!response.ok) core.warning(`PR comment not published: GitHub API HTTP ${response.status}`);
   } catch (error) {

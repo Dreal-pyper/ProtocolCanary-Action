@@ -150,14 +150,22 @@ describe("reusable-canary-check workflow (#366)", () => {
     }
   });
 
-  it("passes the declared inputs through to the Action", () => {
+  it("passes the declared inputs and token through to the Action without duplicating warning policy", () => {
     expect(SOURCE).toContain("uses: StellarCanary/ProtocolCanary-Action@v1");
     expect(SOURCE).toContain("protocol: ${{ inputs.protocol }}");
+    expect(SOURCE).toContain("config: ${{ steps.paths.outputs.config }}");
     expect(SOURCE).toContain("fixtures-dir: ${{ steps.paths.outputs.fixtures-dir }}");
     expect(SOURCE).toContain("fixtures-pack-version: ${{ inputs.fixtures-version }}");
+    expect(SOURCE).toContain("fail-on-warning: ${{ inputs.fail-on-warning }}");
     expect(SOURCE).toContain("baseline-report: ${{ inputs.baseline-report }}");
-    expect(SOURCE).toContain("FAIL_ON_WARNING: ${{ inputs.fail-on-warning }}");
+    expect(SOURCE).toContain("github-token: ${{ secrets.github-token || github.token }}");
     expect(SOURCE).toContain("BASELINE_REPORT: ${{ inputs.baseline-report }}");
+
+    // Warning failure policy and GitHub token handling belong to the Action inputs,
+    // not duplicated shell verdict logic or an env substitute.
+    expect(SOURCE).not.toContain("FAIL_ON_WARNING:");
+    expect(SOURCE).not.toContain("GITHUB_TOKEN:");
+    expect(SOURCE).not.toMatch(/working-directory:\s*\$\{\{/);
   });
 
   it("asserts input parity between action.yml and reusable workflow inputs (#608)", () => {

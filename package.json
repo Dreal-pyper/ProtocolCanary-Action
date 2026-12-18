@@ -23,7 +23,7 @@
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "check:root": "node scripts/check-root-files.mjs",
-    "lint": "eslint src tests",
+    "lint": "eslint src tests scripts",
     "audit": "npm audit --omit=dev --audit-level=high",
     "check:licenses": "node scripts/check-licenses.mjs"
   },

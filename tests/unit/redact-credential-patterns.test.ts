@@ -75,6 +75,37 @@ describe("credentials embedded in URLs", () => {
   it("keeps a credential-free URL untouched", () => {
     expect(redact("GET https://example.com/report")).toBe("GET https://example.com/report");
   });
+
+  it("redacts userinfo and query secrets in wss:// URLs while keeping host and path", () => {
+    expect(redact("connect wss://wsuser:wspass@stream.example.com:8443/v1/events")).toBe(
+      `connect wss://${REDACTED}@stream.example.com:8443/v1/events`,
+    );
+    expect(redact("connect wss://TokenOnly@stream.example.com/v1?api_key=xyz#frag")).toBe(
+      `connect wss://${REDACTED}@stream.example.com/v1?${REDACTED}`,
+    );
+    expect(redact("WSS://user:pass@stream.example.com/feed")).toBe(
+      `WSS://${REDACTED}@stream.example.com/feed`,
+    );
+    expect(redact("connect wss://stream.example.com/v1")).toBe("connect wss://stream.example.com/v1");
+  });
+
+  it("redacts userinfo and query secrets in socks5:// and socks5h:// proxy URLs", () => {
+    expect(redact("via `socks5://proxyuser:proxypass@10.0.0.1:1080`")).toBe(
+      `via \\\`socks5://${REDACTED}@10.0.0.1:1080\\\``,
+    );
+    expect(redact('proxy="socks5h://user:secret@proxy.internal:1080/tunnel?token=abc"')).toBe(
+      `proxy="socks5h://${REDACTED}@proxy.internal:1080/tunnel?${REDACTED}"`,
+    );
+    expect(redact("SOCKS5H://TokenOnly@proxy.internal:1080")).toBe(
+      `SOCKS5H://${REDACTED}@proxy.internal:1080`,
+    );
+    expect(redact("proxy=socks5://10.0.0.1:1080")).toBe("proxy=socks5://10.0.0.1:1080");
+    expect(redact("proxy=socks5h://proxy.internal:1080")).toBe("proxy=socks5h://proxy.internal:1080");
+  });
+
+  it("does not broaden redaction to unsupported URL schemes", () => {
+    expect(redact("GET ftp://user:pass@example.com/file")).toBe("GET ftp://user:pass@example.com/file");
+  });
 });
 
 describe("mixed and benign log text", () => {

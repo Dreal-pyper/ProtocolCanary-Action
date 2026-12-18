@@ -1,14 +1,21 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import * as ts from "typescript";
+import * as classifyCompatModule from "../../scripts/classify-compat.mjs";
+import * as compatMatrixResultsModule from "../../scripts/compat-matrix-results.mjs";
 import { buildMatrix } from "../../scripts/compat-matrix-inputs.mjs";
 import {
   formatResultsTable,
   shouldFailJob,
 } from "../../scripts/classify-compat.mjs";
 import {
+  CLI_USAGE,
   collectResults,
+  createCellFacts,
+  parseCliArgs,
   writeCellFacts,
   writeCollectionOutputs,
 } from "../../scripts/compat-matrix-results.mjs";
@@ -434,6 +441,25 @@ describe("compatibility matrix cell evidence", () => {
       expect(shouldFailJob(cell.classification)).toBe(false);
     }
   });
+
+  it("classifies passing v0.3.0 cells against protocol-28 and main as supported with docs/compat-expectations.json (#805)", () => {
+    const matrixJson = buildMatrix(["v0.3.0"], ["protocol-28", "main"]);
+    const artifactRoot = temporaryDirectory();
+    const expectations = JSON.parse(readFileSync("docs/compat-expectations.json", "utf8"));
+
+    for (const cell of matrixJson.include) {
+      createArtifact(artifactRoot, cell, {
+        report: {
+          ...report(),
+          toolVersion: "0.3.0",
+        },
+      });
+    }
+
+    const result = collect(artifactRoot, { matrixJson, expectations });
+    expect(result.cells.map((cell) => cell.classification)).toEqual(["supported", "supported"]);
+    expect(result.hasFailures).toBe(false);
+  });
 });
 
 describe("protocol 30 and Action-wrapper matrix facts (#784, #785)", () => {
@@ -575,5 +601,215 @@ describe("protocol 30 and Action-wrapper matrix facts (#784, #785)", () => {
 
     const wrongProtocol = setup({ protocol: 30, wrapper: "protocol-mismatch" });
     expect(wrongProtocol.result.cells[0]!.wrapperClassification).toBe("infrastructure");
+  });
+});
+
+describe("compat-matrix-results CLI argument validation and help (#817)", () => {
+  const scriptPath = path.resolve(__dirname, "..", "..", "scripts", "compat-matrix-results.mjs");
+
+  function runCli(args: string[], cwd?: string) {
+    return spawnSync(process.execPath, [scriptPath, ...args], {
+      cwd: cwd ?? temporaryDirectory(),
+      encoding: "utf8",
+      env: { ...process.env },
+    });
+  }
+
+  it("parses supported modes and help flags", () => {
+    expect(parseCliArgs(["cell"])).toEqual({ help: false, mode: "cell" });
+    expect(parseCliArgs(["collect"])).toEqual({ help: false, mode: "collect" });
+    expect(parseCliArgs(["--help"])).toEqual({ help: true, mode: null });
+    expect(parseCliArgs(["-h"])).toEqual({ help: true, mode: null });
+    expect(parseCliArgs(["cell", "--help"])).toEqual({ help: true, mode: null });
+    expect(parseCliArgs(["collect", "-h"])).toEqual({ help: true, mode: null });
+  });
+
+  it("rejects unknown flags, unexpected positional arguments, and missing or invalid modes in parseCliArgs", () => {
+    expect(() => parseCliArgs([])).toThrow(/Expected 'cell' or 'collect' mode.*Usage:/);
+    expect(() => parseCliArgs(["invalid"])).toThrow(/Expected 'cell' or 'collect' mode.*Usage:/);
+    expect(() => parseCliArgs(["--unknown"])).toThrow(/Unknown option "--unknown".*Usage:/);
+    expect(() => parseCliArgs(["cell", "--verbose"])).toThrow(/Unknown option "--verbose".*Usage:/);
+    expect(() => parseCliArgs(["collect", "-x"])).toThrow(/Unknown option "-x".*Usage:/);
+    expect(() => parseCliArgs(["cell", "extra"])).toThrow(/Unexpected positional argument "extra".*Usage:/);
+    expect(() => parseCliArgs(["collect", "extra1", "extra2"])).toThrow(/Unexpected positional argument "extra1".*Usage:/);
+    expect(() => parseCliArgs(["cell", "collect"])).toThrow(/Unexpected positional argument "collect".*Usage:/);
+  });
+
+  it.each(["--help", "-h"])("prints usage and exits 0 for %s without processing results", (flag) => {
+    const cwd = temporaryDirectory();
+    const res = runCli([flag], cwd);
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain(CLI_USAGE.trimEnd());
+    expect(res.stderr).toBe("");
+    expect(existsSync(path.join(cwd, "compat-matrix.json"))).toBe(false);
+  });
+
+  it("prints usage and exits 0 for mode followed by --help without running the mode", () => {
+    const cwd = temporaryDirectory();
+    const res = runCli(["collect", "--help"], cwd);
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain("Usage:");
+    expect(res.stderr).toBe("");
+    expect(existsSync(path.join(cwd, "compat-matrix.json"))).toBe(false);
+  });
+
+  it("exits non-zero with a usage hint for unknown flags", () => {
+    const cwd = temporaryDirectory();
+    const res = runCli(["cell", "--bogus"], cwd);
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain('Unknown option "--bogus"');
+    expect(res.stderr).toContain("Usage:");
+    expect(res.stdout).toBe("");
+  });
+
+  it("exits non-zero with a usage hint for unexpected positional arguments", () => {
+    const cwd = temporaryDirectory();
+    const res = runCli(["collect", "unexpected-arg"], cwd);
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain('Unexpected positional argument "unexpected-arg"');
+    expect(res.stderr).toContain("Usage:");
+    expect(res.stdout).toBe("");
+    expect(existsSync(path.join(cwd, "compat-matrix.json"))).toBe(false);
+  });
+
+  it("exits non-zero with a usage hint when no mode is provided", () => {
+    const cwd = temporaryDirectory();
+    const res = runCli([], cwd);
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain("Expected 'cell' or 'collect' mode");
+    expect(res.stderr).toContain("Usage:");
+  });
+});
+
+describe("compat script JSDoc and .d.mts declaration synchronization (#813)", () => {
+  const compilerOptions: ts.CompilerOptions = {
+    target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.NodeNext,
+    moduleResolution: ts.ModuleResolutionKind.NodeNext,
+    allowJs: true,
+    checkJs: false,
+    strict: true,
+    noUncheckedIndexedAccess: true,
+    exactOptionalPropertyTypes: true,
+    skipLibCheck: true,
+    types: ["node"],
+    noEmit: true,
+  };
+
+  function assertModuleMatchesDeclaration(
+    mjsRelativePath: string,
+    dmtsRelativePath: string,
+    runtimeModule: Record<string, unknown>,
+  ) {
+    const repoRoot = path.resolve(__dirname, "..", "..");
+    const mjsPath = path.join(repoRoot, mjsRelativePath);
+    const dmtsPath = path.join(repoRoot, dmtsRelativePath);
+
+    const jsProgram = ts.createProgram([mjsPath], compilerOptions);
+    const jsDiagnostics = ts.getPreEmitDiagnostics(jsProgram).filter(
+      (diag) => diag.file?.fileName === mjsPath || diag.file?.fileName.endsWith("classify-compat.mjs"),
+    );
+    expect(
+      jsDiagnostics.map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n")),
+    ).toEqual([]);
+
+    const dtsProgram = ts.createProgram([dmtsPath], compilerOptions);
+    const dtsDiagnostics = ts.getPreEmitDiagnostics(dtsProgram);
+    expect(
+      dtsDiagnostics.map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n")),
+    ).toEqual([]);
+
+    const jsChecker = jsProgram.getTypeChecker();
+    const dtsChecker = dtsProgram.getTypeChecker();
+    const jsSource = jsProgram.getSourceFile(mjsPath);
+    const dtsSource = dtsProgram.getSourceFile(dmtsPath);
+    expect(jsSource).toBeDefined();
+    expect(dtsSource).toBeDefined();
+
+    const jsExports = jsChecker
+      .getExportsOfModule(jsChecker.getSymbolAtLocation(jsSource!)!)
+      .filter((sym) => (sym.flags & ts.SymbolFlags.Value) !== 0)
+      .map((sym) => sym.name)
+      .sort();
+    const dtsExports = dtsChecker
+      .getExportsOfModule(dtsChecker.getSymbolAtLocation(dtsSource!)!)
+      .filter((sym) => (sym.flags & ts.SymbolFlags.Value) !== 0)
+      .map((sym) => sym.name)
+      .sort();
+    const runtimeExports = Object.keys(runtimeModule).sort();
+
+    expect(dtsExports).toEqual(runtimeExports);
+    expect(jsExports).toEqual(runtimeExports);
+
+    for (const exportName of runtimeExports) {
+      const jsSym = jsChecker
+        .getExportsOfModule(jsChecker.getSymbolAtLocation(jsSource!)!)
+        .find((s) => s.name === exportName)!;
+      const dtsSym = dtsChecker
+        .getExportsOfModule(dtsChecker.getSymbolAtLocation(dtsSource!)!)
+        .find((s) => s.name === exportName)!;
+      const jsType = jsChecker.getTypeOfSymbolAtLocation(jsSym, jsSource!);
+      const dtsType = dtsChecker.getTypeOfSymbolAtLocation(dtsSym, dtsSource!);
+      const jsSig = jsType.getCallSignatures()[0];
+      const dtsSig = dtsType.getCallSignatures()[0];
+      if (!jsSig && !dtsSig) {
+        continue;
+      }
+      expect(jsSig, `${exportName} JS call signature`).toBeDefined();
+      expect(dtsSig, `${exportName} .d.mts call signature`).toBeDefined();
+      expect(
+        dtsSig!.parameters.length,
+        `${exportName} parameter count`,
+      ).toBe(jsSig!.parameters.length);
+      for (let i = 0; i < jsSig!.parameters.length; i++) {
+        const jsParam = jsSig!.parameters[i]!;
+        const dtsParam = dtsSig!.parameters[i]!;
+        if (!/^__\d+$/.test(jsParam.name)) {
+          expect(dtsParam.name, `${exportName} param[${i}] name`).toBe(jsParam.name);
+        }
+        expect(
+          Boolean(dtsParam.flags & ts.SymbolFlags.Optional),
+          `${exportName} param[${i}] optionality`,
+        ).toBe(Boolean(jsParam.flags & ts.SymbolFlags.Optional));
+      }
+      expect(
+        dtsChecker.typeToString(dtsSig!.getReturnType()),
+        `${exportName} return type`,
+      ).toBe(jsChecker.typeToString(jsSig!.getReturnType()));
+    }
+  }
+
+  it("keeps scripts/classify-compat.mjs exports and signatures synchronized with .d.mts", () => {
+    assertModuleMatchesDeclaration(
+      "scripts/classify-compat.mjs",
+      "scripts/classify-compat.d.mts",
+      classifyCompatModule,
+    );
+  });
+
+  it("keeps scripts/compat-matrix-results.mjs exports and signatures synchronized with .d.mts", () => {
+    assertModuleMatchesDeclaration(
+      "scripts/compat-matrix-results.mjs",
+      "scripts/compat-matrix-results.d.mts",
+      compatMatrixResultsModule,
+    );
+  });
+
+  it("supports optional parameters declared in compat-matrix-results.d.mts at runtime", () => {
+    const evidenceDir = temporaryDirectory();
+    const facts = createCellFacts({ evidenceDir });
+    expect(facts.schemaVersion).toBe(1);
+    expect(facts.evidenceError).toBe("The CLI report is missing or empty.");
+
+    const written = writeCellFacts({ evidenceDir });
+    expect(written.schemaVersion).toBe(1);
+
+    const reportResult = collectResults({
+      matrixJson: matrix(),
+      prepareResult: "success",
+      matrixResult: "success",
+    });
+    expect(reportResult.expectedCellCount).toBe(1);
+    expect(reportResult.hasFailures).toBe(true);
   });
 });
