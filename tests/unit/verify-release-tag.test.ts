@@ -43,6 +43,20 @@ describe("verifyReleaseTag helper (#406)", () => {
     expect(result).toEqual({ tag: "v0.1.1", version: "0.1.1" });
   });
 
+  it("passes when numeric components are valid zero or multi-digit non-zero values", () => {
+    setupFixture(
+      "0.0.0",
+      `# Changelog\n\n## [Unreleased]\n\n## [0.0.0]\n\n- Initial tag\n`,
+    );
+    expect(verifyReleaseTag("v0.0.0", tmpDir)).toEqual({ tag: "v0.0.0", version: "0.0.0" });
+
+    setupFixture(
+      "10.20.30",
+      `# Changelog\n\n## [Unreleased]\n\n## [10.20.30]\n\n- Multi-digit release\n`,
+    );
+    expect(verifyReleaseTag("v10.20.30", tmpDir)).toEqual({ tag: "v10.20.30", version: "10.20.30" });
+  });
+
   it("fails with a clear error when tag version differs from package.json", () => {
     setupFixture(
       "1.2.2",
@@ -74,6 +88,13 @@ describe("verifyReleaseTag helper (#406)", () => {
       "v1.2.3.4",        // 4 components
       "v1.2.3-rc.1",     // pre-release suffix
       "v1.2.3+build.1",  // build metadata
+      "v01.0.0",         // leading zero in major
+      "v1.02.0",         // leading zero in minor
+      "v1.0.03",         // leading zero in patch
+      "v00.0.0",         // multiple zeros in major
+      "v01.2.3",         // leading zero in major
+      "v1.02.3",         // leading zero in minor
+      "v1.2.03",         // leading zero in patch
       "latest",
       "release-1.2.3",
     ];
