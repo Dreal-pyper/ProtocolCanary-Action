@@ -136,3 +136,29 @@ describe("weekly Testnet and Futurenet P30 identity live checks", () => {
     }
   });
 });
+
+describe("weekly live passes network-passphrase explicitly (#826)", () => {
+  const live = workflow.jobs?.["live-check"];
+  const canary = live?.steps?.find((step) => step.name === "Run Stellar Protocol Canary (this Action, from source)");
+  const KNOWN: Record<string, string> = {
+    testnet: "Test SDF Network ; September 2015",
+    futurenet: "Test SDF Future Network ; October 2022",
+  };
+
+  it("passes the selected leg's passphrase through with:", () => {
+    expect(canary?.with?.["network-passphrase"]).toBe("${{ matrix.passphrase }}");
+  });
+
+  it("gives each matrix leg the passphrase of its own network", () => {
+    const legs = live?.strategy?.matrix?.include ?? [];
+    expect(legs.map((leg) => leg.network).sort()).toEqual(["futurenet", "testnet"]);
+    for (const leg of legs) {
+      expect(leg.passphrase, `${leg.network} passphrase`).toBe(KNOWN[leg.network]);
+    }
+  });
+
+  it("no longer exports an unused ambient NETWORK_PASSPHRASE", () => {
+    expect(live?.env).not.toHaveProperty("NETWORK_PASSPHRASE");
+    expect(live?.env).toMatchObject({ NETWORK_NAME: "${{ matrix.network }}", NETWORK_RPC_URL: "${{ matrix.rpc-url }}" });
+  });
+});

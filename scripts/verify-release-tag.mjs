@@ -2,7 +2,8 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+
+import { isDirectExecution } from "./is-direct-execution.mjs";
 
 /**
  * Validates a release tag against package.json version and CHANGELOG.md headings.
@@ -82,14 +83,13 @@ export function verifyReleaseTag(tag, rootDir = process.cwd()) {
   return { tag: trimmedTag, version: tagVersion };
 }
 
-/** Exact CLI-entry check based on resolved paths; returns false when argv[1] is absent. */
+/**
+ * CLI-entry check; returns false when argv[1] is absent. Delegates to the
+ * shared symlink-safe helper (#810) and is kept as an export for callers that
+ * already use it.
+ */
 export function isDirectCliExecution(moduleUrl = import.meta.url, argv1 = process.argv[1]) {
-  if (typeof argv1 !== "string" || argv1.trim() === "") return false;
-  try {
-    return fileURLToPath(moduleUrl) === path.resolve(argv1);
-  } catch {
-    return false;
-  }
+  return isDirectExecution(moduleUrl, argv1);
 }
 
 // When executed directly as CLI

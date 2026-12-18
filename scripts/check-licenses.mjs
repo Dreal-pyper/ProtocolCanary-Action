@@ -3,8 +3,9 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
+
+import { isDirectExecution } from "./is-direct-execution.mjs";
 
 export const ALLOWLIST_FILE = ".licenses-allowlist.json";
 
@@ -370,11 +371,7 @@ export function checkLicenses(options = {}) {
 }
 
 // CLI execution check: importing this module for unit tests must not run the audit.
-const isDirectExecution =
-  process.argv[1] !== undefined &&
-  fileURLToPath(import.meta.url) === path.resolve(process.argv[1]);
-
-if (isDirectExecution) {
+if (isDirectExecution(import.meta.url)) {
   const exitCode = checkLicenses();
   if (exitCode !== 0) {
     process.exit(exitCode);

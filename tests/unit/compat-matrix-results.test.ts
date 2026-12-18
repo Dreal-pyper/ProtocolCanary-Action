@@ -437,6 +437,25 @@ describe("compatibility matrix cell evidence", () => {
       expect(shouldFailJob(cell.classification)).toBe(false);
     }
   });
+
+  it("classifies passing v0.3.0 cells against protocol-28 and main as supported with docs/compat-expectations.json (#805)", () => {
+    const matrixJson = buildMatrix(["v0.3.0"], ["protocol-28", "main"]);
+    const artifactRoot = temporaryDirectory();
+    const expectations = JSON.parse(readFileSync("docs/compat-expectations.json", "utf8"));
+
+    for (const cell of matrixJson.include) {
+      createArtifact(artifactRoot, cell, {
+        report: {
+          ...report(),
+          toolVersion: "0.3.0",
+        },
+      });
+    }
+
+    const result = collect(artifactRoot, { matrixJson, expectations });
+    expect(result.cells.map((cell) => cell.classification)).toEqual(["supported", "supported"]);
+    expect(result.hasFailures).toBe(false);
+  });
 });
 
 describe("protocol 30 and Action-wrapper matrix facts (#784, #785)", () => {

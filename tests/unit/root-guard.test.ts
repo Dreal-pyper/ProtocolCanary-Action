@@ -1,8 +1,8 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 // Import directly from the ESM script
 import {
@@ -11,6 +11,7 @@ import {
   getTrackedFiles,
   parseAllowlist,
   runRootGuard,
+  TrackedFilesError,
 } from "../../scripts/check-root-files.mjs";
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
@@ -271,5 +272,100 @@ describe("real repository allow-list verification", () => {
 
     const stale = findStaleAllowlistEntries(trackedFiles, allowed);
     expect(stale).toEqual([]);
+  });
+});
+
+describe("root guard - git failures (#809)", () => {
+  const tempDirs: string[] = [];
+  afterEach(() => {
+    vi.restoreAllMocks();
+    for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** A directory that is not inside any Git working tree, with an allow-list. */
+  function nonRepoDir(): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "root-guard-nogit-"));
+    tempDirs.push(dir);
+    fs.mkdirSync(path.join(dir, "scripts"));
+    fs.writeFileSync(path.join(dir, "scripts", "root-allowlist.txt"), "README.md\n");
+    return dir;
+  }
+
+  const ceiling = { ...process.env, GIT_CEILING_DIRECTORIES: os.tmpdir() };
+
+  it("still parses NUL-delimited output, including unusual file names", () => {
+    const exec = vi.fn(() => "README.md\0dir/with space.txt\0line\nbreak.txt\0") as unknown as typeof execFileSync;
+    expect(getTrackedFiles("/repo", exec)).toEqual(["README.md", "dir/with space.txt", "line\nbreak.txt"]);
+    expect(exec).toHaveBeenCalledWith("git", ["ls-files", "-z"], expect.objectContaining({ cwd: "/repo" }));
+  });
+
+  it("names the git operation and says git is missing when the executable is not found", () => {
+    const exec = vi.fn(() => {
+      throw Object.assign(new Error("spawnSync git ENOENT"), { code: "ENOENT" });
+    }) as unknown as typeof execFileSync;
+    expect(() => getTrackedFiles("/repo", exec)).toThrow(TrackedFilesError);
+    expect(() => getTrackedFiles("/repo", exec)).toThrow(
+      "Failed to list tracked files with `git ls-files -z` in /repo: the git executable was not found on PATH.",
+    );
+  });
+
+  it("reports the exit status and git's stderr when git exits non-zero", () => {
+    const exec = vi.fn(() => {
+      throw Object.assign(new Error("Command failed: git ls-files -z"), {
+        status: 128,
+        stderr: "fatal: not a git repository (or any of the parent directories): .git\n",
+      });
+    }) as unknown as typeof execFileSync;
+    expect(() => getTrackedFiles("/repo", exec)).toThrow(
+      /`git ls-files -z` in \/repo: git exited with status 128: fatal: not a git repository/,
+    );
+  });
+
+  it("falls back to the error message when git wrote nothing to stderr, and reports signals", () => {
+    const silent = vi.fn(() => {
+      throw Object.assign(new Error("Command failed"), { status: 1, stderr: "" });
+    }) as unknown as typeof execFileSync;
+    expect(() => getTrackedFiles("/repo", silent)).toThrow(/git exited with status 1: Command failed/);
+    const killed = vi.fn(() => {
+      throw Object.assign(new Error("killed"), { status: null, signal: "SIGTERM", stderr: "" });
+    }) as unknown as typeof execFileSync;
+    expect(() => getTrackedFiles("/repo", killed)).toThrow(/git was terminated by SIGTERM: killed/);
+  });
+
+  it("runRootGuard returns 1 with a diagnostic, and never the success line, when git fails", () => {
+    const dir = nonRepoDir();
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const previous = process.env.GIT_CEILING_DIRECTORIES;
+    process.env.GIT_CEILING_DIRECTORIES = os.tmpdir();
+    try {
+      expect(runRootGuard(dir)).toBe(1);
+    } finally {
+      if (previous === undefined) delete process.env.GIT_CEILING_DIRECTORIES;
+      else process.env.GIT_CEILING_DIRECTORIES = previous;
+    }
+    expect(error.mock.calls.flat().join("\n")).toMatch(/Failed to list tracked files with `git ls-files -z`.*git exited with status \d+/);
+    expect(log).not.toHaveBeenCalledWith("All tracked root files match the allow-list.");
+  });
+
+  it("the CLI exits non-zero outside a Git working tree without printing success", () => {
+    const dir = nonRepoDir();
+    const result = spawnSync(process.execPath, [SCRIPT_PATH], { cwd: dir, encoding: "utf8", env: ceiling });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("Failed to list tracked files with `git ls-files -z`");
+    expect(result.stderr).not.toMatch(/\n\s+at /); // a diagnostic, not an unhandled stack trace
+    expect(result.stdout).not.toContain("All tracked root files match the allow-list.");
+  });
+
+  it("the CLI exits non-zero when git is not on PATH", () => {
+    const dir = nonRepoDir();
+    const result = spawnSync(process.execPath, [SCRIPT_PATH], {
+      cwd: dir,
+      encoding: "utf8",
+      env: { ...process.env, PATH: path.join(dir, "no-such-bin"), Path: path.join(dir, "no-such-bin") },
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("the git executable was not found on PATH");
+    expect(result.stdout).not.toContain("All tracked root files match the allow-list.");
   });
 });

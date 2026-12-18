@@ -29,6 +29,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
+import { isDirectExecution } from "./is-direct-execution.mjs";
+
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const DIST_INDEX = path.join(REPO_ROOT, "dist", "index.js");
 
@@ -323,14 +325,17 @@ async function main() {
   }
 }
 
-main()
-  .then((code) => {
-    process.exitCode = code;
-  })
-  .catch((error) => {
-    process.stderr.write(`error: ${error instanceof Error ? error.message : String(error)}\n`);
-    // Argument and syntax problems are usage errors, not runtime failures:
-    // they follow the same exit-code contract as the missing --engine and
-    // bad-path checks above. Failures of the Action itself keep its code.
-    process.exitCode = error instanceof UsageError ? SCRIPT_USAGE_EXIT_CODE : 1;
-  });
+// #810: importing this module (e.g. from a test) must not start a local run.
+if (isDirectExecution(import.meta.url)) {
+  main()
+    .then((code) => {
+      process.exitCode = code;
+    })
+    .catch((error) => {
+      process.stderr.write(`error: ${error instanceof Error ? error.message : String(error)}\n`);
+      // Argument and syntax problems are usage errors, not runtime failures:
+      // they follow the same exit-code contract as the missing --engine and
+      // bad-path checks above. Failures of the Action itself keep its code.
+      process.exitCode = error instanceof UsageError ? SCRIPT_USAGE_EXIT_CODE : 1;
+    });
+}

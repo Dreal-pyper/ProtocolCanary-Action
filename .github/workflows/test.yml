@@ -1,5 +1,25 @@
 name: Test
 
+# #821: why both test.yml and ci.yml exist, and what they share.
+#
+# ci.yml is the full required gate: every pull request (any base), pushes
+# to main and a weekly schedule, on Node 20/22/24 x Linux/Windows/macOS,
+# with the audit, license, root-file and coverage gates.
+#
+# test.yml is the smaller Node 24-only suite for pull requests into main
+# and pushes to main. Its job names ("test suite (<os>)", "actionlint and
+# zizmor") have been reported on pull requests for a long time and may be
+# referenced as required status checks, so it is kept rather than folded
+# into ci.yml.
+#
+# The steps the two have in common (checkout, Node setup, npm ci, typecheck,
+# lint, build, the dist/ freshness check, and the whole workflow-lint job
+# including tool versions and timeouts) must stay identical to ci.yml.
+# tests/unit/workflow-policy.test.ts ("test.yml and ci.yml stay aligned")
+# fails when they drift. The intentional differences are the triggers,
+# test.yml's single Node version, `npm test` instead of the coverage run,
+# and the extra ci.yml-only gates.
+
 on:
   pull_request:
     branches: [main]
@@ -17,7 +37,9 @@ jobs:
   test:
     name: test suite (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
+      fail-fast: false
       matrix:
         # #347: the whole suite runs on all three hosted platforms so path
         # separator, executable-name, and line-ending regressions surface on
@@ -62,11 +84,17 @@ jobs:
   workflow-lint:
     name: actionlint and zizmor
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
 
       - name: Install zizmor
         run: pip install zizmor==1.31.1

@@ -77,6 +77,9 @@ jobs:
       - name: Check production dependency licenses
         run: npm run check:licenses
 
+      - name: Check tracked root files
+        run: npm run check:root
+
       - name: Typecheck
         run: npm run typecheck
 
