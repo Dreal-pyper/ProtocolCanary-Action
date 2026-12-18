@@ -1,8 +1,26 @@
 # Plan: Protocol-Canary 0.2.0 and this Action
 
-Status: proposal for maintainer review. Nothing in this plan has been applied.
-The Action's `version` default stays `0.1.1`, the floating `v1` tag is untouched,
-and no Action release is proposed by this document.
+Status: **partly applied, not complete** (progress recorded 2026-12-18, #835).
+Step 3 is done, steps 1 and 4 are partly done, and steps 2 and 5 are open; see
+[Progress record](#progress-record). The floating `v1` tag is untouched and
+still resolves to the `v0.1.1` release, whose `version` default is `0.1.1`. On
+`main`, `action.yml` now defaults to `0.2.0` as preparation for a `v2` line
+that has not been published. No Action release is proposed by this document.
+
+## Progress record
+
+A step is marked done only where a merged pull request, commit or workflow run
+can be inspected. Anything without such evidence stays open.
+
+| Step | State | Evidence |
+|---|---|---|
+| 1. Do nothing to defaults | **Held for `v1`; superseded on `main`.** | The published `v1`/`v0.1.1` release still defaults to `0.1.1`. [#531](https://github.com/StellarCanary/ProtocolCanary-Action/pull/531) (merged 2026-10-22, commit `a3b8dd3`, "Prepare v2 defaults") changed `main`'s `action.yml` default to `0.2.0` for the unreleased `v2` line. |
+| 2. Install `0.2.0` through `cargo install --git … --tag v0.2.0` in a consumer run, plus `0.1.1` | **Open.** | The 2026-10-20 consumer runs failed to load the Action (see [`docs/releases.md`](releases.md)). The load blocker, a `${{ github.token }}` input default, was removed in [#531](https://github.com/StellarCanary/ProtocolCanary-Action/pull/531), but no consumer run with `0.2.0` or `0.1.1` has been recorded since. Offline suites built from source passed (2026-10-20), and the scheduled compat matrix ([run 49362089749](https://github.com/StellarCanary/ProtocolCanary-Action/actions/runs/49362089749), 2026-12-14) built each engine from source with `cargo install --path`, so neither run is the install this step requires. |
+| 3a. Engine reason in the failure annotation; exit-2 description | **Done.** | [#390](https://github.com/StellarCanary/ProtocolCanary-Action/pull/390) (merged 2026-10-18, commit `c316eee`). |
+| 3b. `allow-empty` input, forwarded only to `0.2.0`+ | **Done.** | [#325](https://github.com/StellarCanary/ProtocolCanary-Action/pull/325) (merged 2026-10-09, commit `ee9d8b5`). |
+| 3c. Display replayed-result counts | **Done.** | [#390](https://github.com/StellarCanary/ProtocolCanary-Action/pull/390): the job summary reports "Replayed from cache: N/M checks". |
+| 4. Decide the default separately (recommended: new `v2` major only) | **Partly done; the release decision is open.** | [#531](https://github.com/StellarCanary/ProtocolCanary-Action/pull/531) put the `0.2.0` default on `main` and [`docs/migrating-to-v2.md`](migrating-to-v2.md) exists, which matches the recommendation. No `v2` tag has been published, and the decision to release it remains with the maintainers. |
+| 5. Update the README table and `docs/releases.md` with exactly the combinations run in step 2 | **Open.** | Blocked on step 2. The README lists `v2 (prepared)` with `0.2.0` and says end-to-end consumer verification is pending, which matches this record. |
 
 ## Why this needs a plan
 
@@ -90,7 +108,8 @@ what changed in that record, with no plan decision edited:
   Record a live result from the weekly workflow itself rather than inferring
   compatibility from the offline Protocol 28 run.
 - Anyone running a "no fixtures" step on purpose (for example to test their
-  workflow wiring) needs `--allow-empty`, which the Action cannot pass today.
+  workflow wiring) needs `--allow-empty`. The Action has forwarded it, through
+  the `allow-empty` input, to `0.2.0` and newer since [#325](https://github.com/StellarCanary/ProtocolCanary-Action/pull/325).
 - A checksum published beside an engine asset protects against corruption, not
   against a compromised release; this Action does not verify signatures because
   none exist.
@@ -170,3 +189,13 @@ prepares release `v0.3.0`, and the weekly workflow explicitly pins that version.
 Merge and publish the Engine release before merging the Action pin. Then run
 the weekly workflow manually on Testnet and Futurenet and record the result;
 Protocol 28 offline compatibility results do not validate this live path.
+
+**Update (2026-12-18, #835):** Engine
+[`v0.3.0`](https://github.com/StellarCanary/Protocol-Canary/releases/tag/v0.3.0)
+was published on 2026-11-03. The weekly workflow now runs `0.3.0` against the
+Protocol 30 identity fixture (Fixtures commit `9feb1a8`). Scheduled
+[run 49438459669](https://github.com/StellarCanary/ProtocolCanary-Action/actions/runs/49438459669)
+(2026-12-15, Action `f086386`) passed on both Testnet and Futurenet, with
+1/1 applicable checks passed on each leg. That run is the recorded live result
+and is listed in [`docs/releases.md`](releases.md). It concerns `0.3.0` and
+does not complete step 2 for `0.2.0`.
