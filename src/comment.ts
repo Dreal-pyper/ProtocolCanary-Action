@@ -39,7 +39,29 @@ export function buildCommentBody(summary: string, workflow: string, job: string)
   const identity = `${workflow} / ${job}`.replace(/[\r\n<>]/g, " ");
   const prefix = `${MARKER}\n<!-- workflow-job: ${identity} -->\n`;
   const suffix = "\n\n_Additional report details omitted to fit the comment limit. See the job summary._";
-  return prefix + (prefix.length + safe.length <= LIMIT ? safe : safe.slice(0, LIMIT - prefix.length - suffix.length) + suffix);
+  if (prefix.length + safe.length <= LIMIT) {
+    return prefix + safe;
+  }
+  // A very long workflow/job identity can leave no room for report text; a
+  // negative bound would make `slice` count from the end instead.
+  const available = Math.max(0, LIMIT - prefix.length - suffix.length);
+  return prefix + truncateUtf16(safe, available) + suffix;
+}
+
+/**
+ * Cuts `text` to at most `length` UTF-16 code units without leaving a lone
+ * high surrogate at the end, so an emoji at the boundary is dropped whole
+ * rather than split into an unpaired code unit.
+ */
+function truncateUtf16(text: string, length: number): string {
+  let end = Math.min(length, text.length);
+  if (end > 0 && end < text.length) {
+    const last = text.charCodeAt(end - 1);
+    if (last >= 0xd800 && last <= 0xdbff) {
+      end -= 1;
+    }
+  }
+  return text.slice(0, end);
 }
 
 /**

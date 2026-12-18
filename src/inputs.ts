@@ -503,7 +503,8 @@ export function parseEngineEnvPassthrough(raw: string): string[] {
         `Invalid "engine-env-passthrough" input: ${JSON.stringify(name)} is never passed to child ` +
           "processes. GitHub/Actions/runner variables, cloud and npm credentials, Cargo registry " +
           "credentials, and any name containing TOKEN, SECRET, PASSWORD, PASSWD, CREDENTIAL, " +
-          "PRIVATE_KEY, API_KEY, ACCESS_KEY, or SESSION are denied by default and cannot be " +
+          "PRIVATE_KEY, API_KEY, ACCESS_KEY, SESSION, PASSPHRASE, or AUTH are denied by default and " +
+          "cannot be " +
           "restored through this input. Use a different mechanism for a credential the build " +
           "genuinely needs, and accept the documented risk — this input is not that mechanism.",
       );

@@ -383,7 +383,7 @@ inputs:
       name that the Action denies (GITHUB_*/ACTIONS_*/RUNNER_*/INPUT_*,
       cloud and npm credentials, Cargo registry credentials, or any name
       containing TOKEN, SECRET, PASSWORD, PASSWD, CREDENTIAL, PRIVATE_KEY,
-      API_KEY, ACCESS_KEY, or SESSION) fails the run instead of being
+      API_KEY, ACCESS_KEY, SESSION, PASSPHRASE, or AUTH) fails the run instead of being
       forwarded. Each forwarded name is logged at info level — never its
       value — so the job log shows what left the Action. Empty by default:
       the child processes never inherit the job environment. See SECURITY.md

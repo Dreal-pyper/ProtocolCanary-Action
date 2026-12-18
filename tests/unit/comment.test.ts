@@ -139,6 +139,87 @@ describe("PR comments", () => {
   });
 });
 
+/** True when `text` contains a UTF-16 surrogate code unit without its partner. */
+function hasLoneSurrogate(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const unit = text.charCodeAt(i);
+    if (unit >= 0xd800 && unit <= 0xdbff) {
+      const next = text.charCodeAt(i + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
+      i++;
+    } else if (unit >= 0xdc00 && unit <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Issue #860: truncation must not split a surrogate pair, and a prefix plus
+// suffix that leave no room for the summary must not produce a negative slice.
+describe("buildCommentBody truncation edge cases", () => {
+  const suffix = "\n\n_Additional report details omitted to fit the comment limit. See the job summary._";
+
+  it("does not split an emoji that straddles the truncation boundary", () => {
+    // Find where the body is cut for this identity, then place an emoji so
+    // its high surrogate is the last code unit that would survive.
+    const cut = buildCommentBody("x".repeat(100_000), "Canary", "check").length - suffix.length;
+    const prefixLength = buildCommentBody("", "Canary", "check").length;
+    const keep = cut - prefixLength;
+    const summary = "x".repeat(keep - 1) + "😀" + "y".repeat(1_000);
+
+    const body = buildCommentBody(summary, "Canary", "check");
+
+    expect(hasLoneSurrogate(body)).toBe(false);
+    expect(body.length).toBeLessThanOrEqual(60_000);
+    expect(body.endsWith(suffix)).toBe(true);
+    // The emoji is dropped whole, one code unit short of the limit.
+    expect(body).not.toContain("😀");
+    expect(body.length).toBe(cut - 1 + suffix.length);
+  });
+
+  it("keeps an emoji that fits entirely before the boundary", () => {
+    const cut = buildCommentBody("x".repeat(100_000), "Canary", "check").length - suffix.length;
+    const keep = cut - buildCommentBody("", "Canary", "check").length;
+    const summary = "x".repeat(keep - 2) + "😀" + "y".repeat(1_000);
+
+    const body = buildCommentBody(summary, "Canary", "check");
+
+    expect(hasLoneSurrogate(body)).toBe(false);
+    expect(body).toContain("😀");
+    expect(body.length).toBe(60_000);
+  });
+
+  const prefixFor = (workflow: string): string =>
+    `<!-- protocol-canary-pr-comment:v1 -->\n<!-- workflow-job: ${workflow} / check -->\n`;
+
+  it("leaves no body when the identity prefix and suffix fill the limit", () => {
+    // The prefix fits under the limit, but prefix + suffix does not.
+    const longWorkflow = "W".repeat(59_900);
+    const prefix = prefixFor(longWorkflow);
+    expect(prefix.length).toBeLessThan(60_000);
+    expect(prefix.length + suffix.length).toBeGreaterThan(60_000);
+
+    const body = buildCommentBody("summary text that cannot fit ".repeat(20), longWorkflow, "check");
+
+    expect(body).toBe(prefix + suffix);
+  });
+
+  it("leaves no body when the prefix alone exceeds the limit", () => {
+    const longWorkflow = "W".repeat(70_000);
+
+    const body = buildCommentBody("abc", longWorkflow, "check");
+
+    expect(body).toBe(prefixFor(longWorkflow) + suffix);
+  });
+
+  it("returns short summaries untouched", () => {
+    const body = buildCommentBody("short 😀 report", "Canary", "check");
+
+    expect(body.endsWith("short 😀 report")).toBe(true);
+    expect(body).not.toContain("omitted to fit");
+  });
+});
+
 describe("comment hardening (#858, #859)", () => {
   it.each(["owner/repo/extra", " owner/repo", "owner/repo ", "owner /repo", "owner/repo\t", "/repo", "owner/"])(
     "rejects malformed repository slug %j",
