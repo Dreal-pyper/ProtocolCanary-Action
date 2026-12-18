@@ -107,6 +107,19 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- Environment variables whose names contain `PASSPHRASE` or `AUTH` (for
+  example `RPC_PASSPHRASE`, `PROXY_AUTH`) are no longer forwarded to child
+  processes, and `engine-env-passthrough` rejects them. The child-environment
+  deny-list now matches the names `src/redact.ts` already treats as sensitive
+  (#856).
+- On Windows, `engine-env-passthrough` entries that differ only in case from a
+  name already in the child environment (`Path`/`PATH`) are skipped instead of
+  adding a second case-variant key with unpredictable precedence (#857).
+- PR comment truncation no longer splits an emoji or other surrogate pair at
+  the cut, and a very long workflow/job identity can no longer turn the slice
+  bound negative and keep text from the wrong end of the report (#860).
+- `describeError` now returns the single line it documents: CRLF, CR and LF in
+  an `Error` message are replaced with spaces (#862).
 - A run that reaches its `timeout-minutes` bound now ends even when the Canary
   process leaves its standard streams open. `runCheck` settles on the child's
   `close`, and a pipe stays open while *any* process holds a write end to it,
