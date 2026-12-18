@@ -13,10 +13,10 @@ incomplete or waits on a CLI release. The table separates the two.
 
 | Contract | What the Action does | Status |
 |---|---|---|
-| [CF-01 Report](https://github.com/StellarCanary/Protocol-Canary/blob/main/docs/contracts/cf-01-report.md) | Validates reports as section 7 describes (`parseReport` in `src/output.ts`), tolerates reserved additive fields, rejects duplicate result identities, and never shows a zero-check run as a success (`allow-empty` must be set to accept one). | Implemented |
+| [CF-01 Report](https://github.com/StellarCanary/Protocol-Canary/blob/main/docs/contracts/cf-01-report.md) | Validates reports as section 7 describes (`parseReport` in `src/output.ts`), tolerates reserved additive fields, rejects duplicate result identities, and never shows a zero-check run as a success (`allow-empty` must be set to accept one; it is forwarded only to engines 0.2.0 and newer and is ignored with a note for older ones). | Implemented |
 | [CF-03 Lockfile](https://github.com/StellarCanary/Protocol-Canary/blob/main/docs/contracts/cf-03-lockfile.md) | Would surface the CLI's lock verification result and not parse digests itself. | Not implemented: the Action has no lockfile handling today |
 | [CF-05 Comparison](https://github.com/StellarCanary/Protocol-Canary/blob/main/docs/contracts/cf-05-report-comparison.md) | The `baseline-report` input is validated before the run (the file must exist and be a complete schemaVersion 1 report) and its target protocol must match the run's. The CLI `diff` command is not released (#335), so the baseline is not passed to it and the Action produces no comparison or regression verdict. | Partial: baseline validation only; comparison deferred until `diff` ships |
-| [CF-06 Fixture releases](https://github.com/StellarCanary/Protocol-Canary/blob/main/docs/contracts/cf-06-fixture-releases.md) | `fixtures-pack-version` and `fixtures-pack-protocol` are validated (an unpinned tag such as `latest` is rejected) and the Action logs a note when they are set, but they are not forwarded: `stellar-canary check` has no fixture-pack flag. The Action does not download a pack, check an archive checksum or hand a pack to the CLI. To pin a pack, check out its tag into `fixtures-dir`. | Partial: input validation and logging only; download and verification deferred |
+| [CF-06 Fixture releases](https://github.com/StellarCanary/Protocol-Canary/blob/main/docs/contracts/cf-06-fixture-releases.md) | `fixtures-pack-version` and `fixtures-pack-protocol` are validated (an unpinned tag such as `latest` is rejected) and the Action logs a note when they are set, but they are not forwarded: `stellar-canary check` has no fixture-pack flag. They are used only as a fallback for the `pack-version` and `pack-protocol` outputs when the report carries no `fixturePack` identity of its own. The Action does not download a pack, check an archive checksum or hand a pack to the CLI. To pin a pack, check out its tag into `fixtures-dir`. | Partial: input validation and logging only; download and verification deferred |
 | [CF-07 Project roots](https://github.com/StellarCanary/Protocol-Canary/blob/main/docs/contracts/cf-07-project-roots-and-detection.md) | Maps a `working-directory` input to the CLI's `--project-root`. | Implemented |
 | [CF-08 Viewer and Action](https://github.com/StellarCanary/Protocol-Canary/blob/main/docs/contracts/cf-08-viewer-and-action.md) | Defines the inputs, outputs, failure mapping, diagnostics redaction and summary limits. Current inputs and outputs are listed below. | Partly implemented; compare the contract with `action.yml` for what remains |
 
@@ -72,8 +72,10 @@ semver, ISO-8601 timestamps) are preserved verbatim.
 
 ## Facts about this repository that the contracts rely on
 
-Checked against `main` at `f5b9072` on 2026-11-20. `action.yml` is the
-authority for the full list and defaults; this is a summary.
+`action.yml` is the authority for the full list and defaults; this is a
+summary. `tests/unit/contract-sync.test.ts` fails when the input or output
+list below drifts from `action.yml`, so the list does not carry a
+point-in-time commit stamp.
 
 - Inputs: `protocol`, `config`, `working-directory`, `network`,
   `network-passphrase`, `rpc-max-retries`, `rpc-retry-delay-ms`, `rpc-url`,
@@ -89,7 +91,9 @@ authority for the full list and defaults; this is a summary.
   `pack-protocol`, `pack-version`, `pack-digest`, `report`, `coverage-state`,
   `receipt-path`, `junit-report-path`, `artifact-name` and `artifact-id`.
 - `fixtures-pack-version`, `fixtures-pack-protocol` and `baseline-report` are
-  the inputs whose contract work is incomplete (see CF-05 and CF-06 above).
+  the inputs whose contract work is incomplete (see CF-05 and CF-06 above):
+  each is parsed and validated by `src/inputs.ts`, but none of them is passed
+  to `stellar-canary check`.
 - Engine installation: see [download-policy.md](download-policy.md) and
   [integrity-model.md](integrity-model.md). A downloaded release binary needs an
   exact platform asset checksum; `strict-integrity: true` also rejects source
