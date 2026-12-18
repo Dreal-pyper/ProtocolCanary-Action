@@ -1,18 +1,52 @@
 import type { CellFacts, ClassifiedCell, ExpectationEntry } from "./classify-compat.mjs";
 
+export type StepOutcome = "success" | "failure" | "cancelled" | "skipped" | "unknown";
+export type CheckOutcome = "completed" | "failure" | "timeout" | "cancelled" | "skipped" | "unknown";
+export type CheckStatus = "pass" | "warning" | "fail" | "error";
+
 export interface CellFactsEnvironment {
-  CELL_ID?: string;
-  ENGINE_REF?: string;
-  PACK_REF?: string;
-  ENGINE_COMMIT?: string;
-  FIXTURES_COMMIT?: string;
-  ACTION_COMMIT?: string;
-  RUN_URL?: string;
-  ENGINE_CHECKOUT_OUTCOME?: string;
-  FIXTURES_CHECKOUT_OUTCOME?: string;
-  BUILD_OUTCOME?: string;
-  CHECK_OUTCOME?: string;
-  EXECUTION_MODE?: string;
+  CELL_ID?: string | undefined;
+  ENGINE_REF?: string | undefined;
+  PACK_REF?: string | undefined;
+  ENGINE_COMMIT?: string | undefined;
+  FIXTURES_COMMIT?: string | undefined;
+  ACTION_COMMIT?: string | undefined;
+  RUN_URL?: string | undefined;
+  ENGINE_CHECKOUT_OUTCOME?: string | undefined;
+  FIXTURES_CHECKOUT_OUTCOME?: string | undefined;
+  BUILD_OUTCOME?: string | undefined;
+  CHECK_OUTCOME?: string | undefined;
+  EXECUTION_MODE?: string | undefined;
+  [key: string]: string | undefined;
+}
+
+export interface GeneratedCellFacts {
+  schemaVersion: 1;
+  cellId: string;
+  engineRef: string;
+  packRef: string;
+  engineCommit: string | null;
+  fixturesCommit: string | null;
+  actionCommit: string;
+  runUrl: string;
+  executionMode: string;
+  engineCheckoutOutcome: StepOutcome;
+  fixturesCheckoutOutcome: StepOutcome;
+  buildOutcome: StepOutcome;
+  checkOutcome: CheckOutcome;
+  checkExitCode: number | null;
+  actionStatus: CheckStatus | null;
+  cliFailureKind: "fixture-parse" | null;
+  passed: number | null;
+  failures: number | null;
+  warnings: number | null;
+  errors: number | null;
+  total: number | null;
+  replayedCount: number | null;
+  firstDiagnostic: string;
+  ranNoChecks: boolean;
+  evidenceError: string | null;
+  evidenceFiles: string[];
 }
 
 export interface MatrixWorkflowIssue {
@@ -36,24 +70,24 @@ export interface MatrixCollectionReport {
 }
 
 export function createCellFacts(options: {
-  env: CellFactsEnvironment;
+  env?: CellFactsEnvironment | undefined;
   evidenceDir: string;
-}): CellFacts;
+}): GeneratedCellFacts;
 
 export function writeCellFacts(options: {
-  env: CellFactsEnvironment;
+  env?: CellFactsEnvironment | undefined;
   evidenceDir: string;
-}): CellFacts;
+}): GeneratedCellFacts;
 
 export function collectResults(options: {
   matrixJson: string | { include: Array<{ engine_ref: string; pack_ref: string; cell_id: string }> };
   prepareResult: string;
   matrixResult: string;
-  artifactRoot: string;
-  expectations: ExpectationEntry[] | unknown;
-  actionCommit: string;
-  runUrl: string;
-  executionMode: string;
+  artifactRoot?: string | undefined;
+  expectations?: readonly ExpectationEntry[] | unknown;
+  actionCommit?: string | undefined;
+  runUrl?: string | undefined;
+  executionMode?: string | undefined;
 }): MatrixCollectionReport;
 
-export function writeCollectionOutputs(report: MatrixCollectionReport, outputPath: string): void;
+export function writeCollectionOutputs(report: MatrixCollectionReport, outputPath: string | undefined): void;

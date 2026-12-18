@@ -33,7 +33,7 @@ export interface CellFacts {
   errors: number | null;
   replayedCount: number | null;
   total: number | null;
-  firstDiagnostic: string;
+  firstDiagnostic?: string | undefined;
   ranNoChecks: boolean;
   evidenceError: string | null;
   evidenceFiles: string[];

@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * Classification logic for compatibility matrix cells.
  *
@@ -8,7 +9,7 @@
 
 /**
  * @typedef {Object} CellFacts
- * @property {number} schemaVersion - Version of the facts artifact contract.
+ * @property {1} schemaVersion - Version of the facts artifact contract.
  * @property {string} cellId - Unique identity from the prepared matrix.
  * @property {string} engineRef - The engine reference that was tested (e.g., "v0.1.1", "main").
  * @property {string} packRef - The fixture pack reference that was tested (e.g., "protocol-28", "main").
@@ -21,7 +22,8 @@
  * @property {"success"|"failure"|"cancelled"|"skipped"} fixturesCheckoutOutcome - Fixtures checkout outcome.
  * @property {"success"|"failure"|"timeout"|"cancelled"|"skipped"} buildOutcome - Build outcome.
  * @property {"completed"|"failure"|"timeout"|"cancelled"|"skipped"|"unknown"} checkOutcome - CLI execution outcome.
- * @property {string|null} actionStatus - Status from the validated CLI JSON report.
+ * @property {number|null} checkExitCode - Exit code recorded from the CLI run.
+ * @property {"pass"|"warning"|"fail"|"error"|"execution-failed"|null} actionStatus - Status from the validated CLI JSON report.
  * @property {"fixture-parse"|null} cliFailureKind - A deterministic fixture parser failure inferred from raw CLI evidence.
  * @property {number|null} passed - The CLI report's passed count.
  * @property {number|null} failures - The CLI report's failed count.
@@ -52,7 +54,7 @@
  * @property {string} packRef
  * @property {string} actionCommit
  * @property {string} runUrl
- * @property {string} classification - One of the CellClassification values.
+ * @property {CellClassification} classification - One of the CellClassification values.
  * @property {string} reason
  * @property {string} evidence
  */
@@ -66,10 +68,11 @@
  * expectations registry.
  *
  * @param {CellFacts} facts
- * @param {ExpectationEntry[]} expectations
+ * @param {readonly ExpectationEntry[]} expectations
  * @returns {ClassifiedCell}
  */
 export function classifyCell(facts, expectations) {
+  /** @param {string} reason @returns {ClassifiedCell} */
   const infrastructure = (reason) => ({
     engineRef: facts.engineRef,
     packRef: facts.packRef,
@@ -121,12 +124,13 @@ export function classifyCell(facts, expectations) {
       return infrastructure("Fixture parser failure facts are incomplete or inconsistent.");
     }
 
+    const firstDiagnostic = facts.firstDiagnostic;
     const expectation = expectations.find(
       (entry) =>
         entry.engineRef === facts.engineRef &&
         entry.packRef === facts.packRef &&
         entry.expectedStatus === "execution-failed" &&
-        facts.firstDiagnostic.includes(entry.failureSignature),
+        firstDiagnostic.includes(entry.failureSignature),
     );
     if (expectation) {
       return {
@@ -159,12 +163,24 @@ export function classifyCell(facts, expectations) {
     return infrastructure(`Compatibility check ${facts.checkOutcome}: unable to evaluate compatibility`);
   }
 
-  for (const field of ["passed", "failures", "warnings", "errors", "total", "replayedCount"]) {
-    if (!Number.isSafeInteger(facts[field]) || facts[field] < 0) {
+  const countFields = /** @type {const} */ ([
+    "passed",
+    "failures",
+    "warnings",
+    "errors",
+    "total",
+    "replayedCount",
+  ]);
+  for (const field of countFields) {
+    const value = facts[field];
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
       return infrastructure(`Cell facts have a missing or invalid ${field} count.`);
     }
   }
-  if (!new Set(["pass", "warning", "fail", "error", "execution-failed"]).has(facts.actionStatus)) {
+  if (
+    facts.actionStatus === null ||
+    !new Set(["pass", "warning", "fail", "error", "execution-failed"]).has(facts.actionStatus)
+  ) {
     return infrastructure("Cell facts have a missing or invalid CLI status.");
   }
 
@@ -261,6 +277,11 @@ export function shouldFailJob(classification) {
   );
 }
 
+/**
+ * @param {string} value
+ * @param {number} [maxLength]
+ * @returns {string}
+ */
 function escapeTableCell(value, maxLength = 512) {
   return String(value)
     .slice(0, maxLength)
@@ -279,6 +300,7 @@ function escapeTableCell(value, maxLength = 512) {
  * @returns {string}
  */
 export function formatCellRow(cell) {
+  /** @type {Record<CellClassification, string>} */
   const statusIcon = {
     supported: "✅",
     "expected-incompatible": "⚠️",
@@ -294,7 +316,7 @@ export function formatCellRow(cell) {
 /**
  * Generates the full markdown table for all classified cells.
  *
- * @param {ClassifiedCell[]} cells
+ * @param {readonly ClassifiedCell[]} cells
  * @returns {string}
  */
 export function formatResultsTable(cells) {
