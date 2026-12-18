@@ -452,8 +452,17 @@ describe("allow-empty forwarding", () => {
     ["0.1.99", false],
     ["0.2.0", true],
     ["0.2.1", true],
+    ["0.2.10", true],
     ["0.10.0", true],
     ["1.0.0", true],
+    ["10.0.0", true],
+    ["00.2.0", false],
+    ["0.02.0", false],
+    ["0.2.00", false],
+    ["00.3.0", false],
+    ["0.03.0", false],
+    ["0.3.00", false],
+    ["01.0.0", false],
     ["", false],
     ["v0.2.0", false],
     ["0.2", false],
@@ -717,6 +726,28 @@ describe("the five inputs main gated separately are table-driven now (#413)", ()
       expect(notes.some((note) => note.includes(`"${input}"`))).toBe(true);
     }
   });
+
+  it.each(["00.3.0", "0.03.0", "0.3.00", "01.0.0"])(
+    "rejects leading-zero version %j and never forwards version-gated flags (#915)",
+    (malformedVersion) => {
+      const allGated = {
+        ...BASE_INPUTS,
+        allowEmpty: true,
+        networkPassphrase: "Private Network ; October 2026",
+        rpcMaxRetries: 1,
+        rpcRetryDelayMs: 250,
+        failOnWarning: true,
+        offline: true,
+        rpcTimeoutSeconds: 30,
+        maxConcurrency: 8,
+        noCache: true,
+        liveCacheTtlSeconds: 600,
+      };
+      const args = buildCheckArgs(allGated, malformedVersion);
+      expect(args).toEqual(["check", "--format", "json", "--protocol", "28", "--fixtures-dir", "fixtures"]);
+      expect(infoMock).toHaveBeenCalledTimes(10);
+    },
+  );
 });
 
 describe("fixture/surface/cache-dir fail-clearly gate (#458)", () => {
