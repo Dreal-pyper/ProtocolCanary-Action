@@ -172,6 +172,10 @@ export const DENIED_ENV_SUBSTRINGS: readonly string[] = [
   "API_KEY",
   "ACCESS_KEY",
   "SESSION",
+  // Kept in step with `SENSITIVE_ENV_NAME` in `src/redact.ts`: a name the
+  // redaction layer masks as sensitive must not reach a child either.
+  "PASSPHRASE",
+  "AUTH",
 ];
 
 /** Maximum number of names accepted by `engine-env-passthrough`. */

@@ -3,7 +3,9 @@ import { describe, expect, it } from "vitest";
 import {
   ALLOWED_ENV_NAMES,
   ALLOWED_ENV_PREFIXES,
+  DENIED_ENV_SUBSTRINGS,
   buildChildEnvironment,
+  isDeniedEnvName,
 } from "../../src/child-env";
 
 /**
@@ -178,5 +180,64 @@ describe("buildChildEnvironment: isolation from the caller's environment", () =>
     const { env } = buildChildEnvironment({ CARGO_HTTP_CAINFO: "line one\nline two" }, PLATFORM);
 
     expect(env.CARGO_HTTP_CAINFO).toBe("line one\nline two");
+  });
+});
+
+/**
+ * Issue #856: `src/redact.ts` treats names containing `PASSPHRASE` or `AUTH` as
+ * sensitive, so the child-environment deny-list must refuse them too, whether
+ * they arrive through an allow-listed prefix or through
+ * `engine-env-passthrough`.
+ */
+describe("buildChildEnvironment: PASSPHRASE and AUTH names are denied", () => {
+  it("lists PASSPHRASE and AUTH as denied substrings", () => {
+    expect(DENIED_ENV_SUBSTRINGS).toContain("PASSPHRASE");
+    expect(DENIED_ENV_SUBSTRINGS).toContain("AUTH");
+  });
+
+  it("matches the names case-insensitively", () => {
+    for (const name of ["RPC_PASSPHRASE", "rpc_passphrase", "PROXY_AUTH", "Proxy_Auth", "OAUTH_CLIENT"]) {
+      expect(isDeniedEnvName(name)).toBe(true);
+    }
+  });
+
+  it("never forwards passphrase or auth variables requested through passthrough", () => {
+    const source = {
+      PATH: "/usr/bin",
+      RPC_PASSPHRASE: "Test SDF Network ; September 2015",
+      PROXY_AUTH: "user:hunter2",
+      LD_LIBRARY_PATH: "/opt/lib",
+    };
+
+    const { env, forwarded } = buildChildEnvironment(source, PLATFORM, [
+      "RPC_PASSPHRASE",
+      "PROXY_AUTH",
+      "LD_LIBRARY_PATH",
+    ]);
+
+    expect(env).not.toHaveProperty("RPC_PASSPHRASE");
+    expect(env).not.toHaveProperty("PROXY_AUTH");
+    // An ordinary passthrough name is still forwarded alongside them.
+    expect(env.LD_LIBRARY_PATH).toBe("/opt/lib");
+    expect(forwarded).toEqual(["LD_LIBRARY_PATH"]);
+  });
+
+  it("refuses them even under an allow-listed prefix", () => {
+    const { env } = buildChildEnvironment(
+      { CARGO_HTTP_AUTH: "basic abc", CARGO_SIGNING_PASSPHRASE: "pass", CARGO_TERM_COLOR: "always" },
+      PLATFORM,
+    );
+
+    expect(env).not.toHaveProperty("CARGO_HTTP_AUTH");
+    expect(env).not.toHaveProperty("CARGO_SIGNING_PASSPHRASE");
+    expect(env.CARGO_TERM_COLOR).toBe("always");
+  });
+
+  it("keeps forwarding the ordinary allow-listed variables", () => {
+    const source = { PATH: "/usr/bin", HOME: "/home/runner", CARGO_HOME: "/home/runner/.cargo", LANG: "C.UTF-8" };
+
+    const { env } = buildChildEnvironment(source, PLATFORM);
+
+    expect(env).toEqual(source);
   });
 });
