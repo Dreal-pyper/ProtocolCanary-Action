@@ -34,7 +34,7 @@ export interface CellFacts {
   errors: number | null;
   replayedCount: number | null;
   total: number | null;
-  firstDiagnostic: string;
+  firstDiagnostic?: string | undefined;
   ranNoChecks: boolean;
   evidenceError: string | null;
   evidenceFiles: string[];
@@ -74,7 +74,7 @@ export interface ClassifiedCell {
   classification: CellClassification;
   reason: string;
   evidence: string;
-  wrapperClassification?: string | null;
+  wrapperClassification?: CellClassification | null;
   wrapperReason?: string | null;
   wrapperEvidence?: string | null;
 }

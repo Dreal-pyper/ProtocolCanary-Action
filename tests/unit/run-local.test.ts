@@ -276,6 +276,100 @@ describe("scripts/run-local.mjs negative cases", () => {
     expect(listTemp()).toEqual(before);
   });
 
+  it("an --input with a whitespace-only value or name is rejected with exit code 2 (#815)", async () => {
+    const before = listTemp();
+    const whitespaceValue = await runScript(["--engine", MOCK_ENGINE, "--input", "version=   "]);
+    expect(whitespaceValue.code).toBe(2);
+    expect(whitespaceValue.stderr).toContain("non-empty value");
+    expect(whitespaceValue.stderr).toContain("version");
+
+    const whitespaceName = await runScript(["--engine", MOCK_ENGINE, "--input", "   =0.1.0"]);
+    expect(whitespaceName.code).toBe(2);
+    expect(whitespaceName.stderr).toContain("NAME=VALUE");
+    expect(listTemp()).toEqual(before);
+  });
+
+  it("a regular file passed as --fixtures-dir or --input fixtures-dir is rejected (#815)", async () => {
+    const before = listTemp();
+    const regularFile = path.join(tmpDir, "not-a-dir.txt");
+    fs.writeFileSync(regularFile, "hello\n");
+
+    const viaFlag = await runScript([
+      "--engine",
+      MOCK_ENGINE,
+      "--fixtures-dir",
+      regularFile,
+      "--input",
+      "version=0.1.0",
+    ]);
+    expect(viaFlag.code).toBe(2);
+    expect(viaFlag.stderr).toContain("is not a directory");
+
+    const viaInput = await runScript([
+      "--engine",
+      MOCK_ENGINE,
+      "--input",
+      `fixtures-dir=${regularFile}`,
+      "--input",
+      "version=0.1.0",
+    ]);
+    expect(viaInput.code).toBe(2);
+    expect(viaInput.stderr).toContain("is not a directory");
+    expect(listTemp()).toEqual(before);
+  });
+
+  it("an empty --fixtures-dir is rejected with exit code 2 (#815)", async () => {
+    const before = listTemp();
+    const result = await runScript([
+      "--engine",
+      MOCK_ENGINE,
+      "--fixtures-dir",
+      "   ",
+      "--input",
+      "version=0.1.0",
+    ]);
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain("--fixtures-dir");
+    expect(listTemp()).toEqual(before);
+  });
+
+  it("missing or non-directory working-directory and non-directory cache-dir are rejected (#815)", async () => {
+    const before = listTemp();
+    const missingDir = path.join(tmpDir, "missing-workdir");
+    const missingResult = await runScript([
+      "--engine",
+      MOCK_ENGINE,
+      "--input",
+      `working-directory=${missingDir}`,
+    ]);
+    expect(missingResult.code).toBe(2);
+    expect(missingResult.stderr).toContain("working-directory");
+    expect(missingResult.stderr).toContain("does not exist");
+
+    const regularFile = path.join(tmpDir, "file-not-dir");
+    fs.writeFileSync(regularFile, "x\n");
+    const fileWorkdirResult = await runScript([
+      "--engine",
+      MOCK_ENGINE,
+      "--input",
+      `working-directory=${regularFile}`,
+    ]);
+    expect(fileWorkdirResult.code).toBe(2);
+    expect(fileWorkdirResult.stderr).toContain("working-directory");
+    expect(fileWorkdirResult.stderr).toContain("is not a directory");
+
+    const fileCacheResult = await runScript([
+      "--engine",
+      MOCK_ENGINE,
+      "--input",
+      `cache-dir=${regularFile}`,
+    ]);
+    expect(fileCacheResult.code).toBe(2);
+    expect(fileCacheResult.stderr).toContain("cache-dir");
+    expect(fileCacheResult.stderr).toContain("is not a directory");
+    expect(listTemp()).toEqual(before);
+  });
+
   it("accepts space-separated --input NAME=VALUE pairs", async () => {
     // Parsing succeeded if the run gets past argument handling to the engine
     // path check; only the parse contract is asserted here.
