@@ -283,7 +283,7 @@ describe("stamped-release Action reference (#457)", () => {
     expect(docs).toContain("What your pin guarantees (#457)");
     expect(docs).toContain("stamp template");
     expect(docs).toContain("# release-stamp:");
-    expect(docs).toMatch(/exact release tag \(`@v1\.2\.3`\)/);
+    expect(docs).toMatch(/exact release tag \(`@v2\.0\.0`\)/);
     expect(docs).toContain("The stamped commit is not on `main`");
     expect(docs).toContain("contents: write");
   });

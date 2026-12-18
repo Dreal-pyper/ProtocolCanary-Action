@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
 
 /**
  * #371: the integration guide must ship complete, valid YAML examples for
@@ -258,5 +259,83 @@ describe("reusable-workflow.md integration guide (#371)", () => {
     expect(limitation).toMatch(/workflow accepts `project-root`/);
     expect(limitation).toMatch(/single-step\s+Action separately accepts `working-directory`/);
     expect(limitation).toMatch(/does not forward `working-directory`/);
+  });
+});
+
+/**
+ * #840: the guide documents the workflow's current contract exactly, calls it
+ * at the v2 line that first ships it, and maps its inputs onto the Action's.
+ */
+describe("reusable-workflow.md matches the workflow_call contract (#840)", () => {
+  type Declared = { type?: string; default?: unknown; required?: boolean };
+  const workflow = parseYaml(
+    fs.readFileSync(path.join(REPO_ROOT, ".github", "workflows", "reusable-canary-check.yml"), "utf8"),
+  ) as {
+    on: { workflow_call: { inputs: Record<string, Declared>; outputs: Record<string, unknown>; secrets: Record<string, Declared> } };
+    jobs: { canary: { steps: { id?: string; with?: Record<string, string> }[] } };
+  };
+  const call = workflow.on.workflow_call;
+
+  /** Rows of the first markdown table after `heading`, keyed by first-cell code name. */
+  function tableRows(heading: string): Map<string, string[]> {
+    const text = docText();
+    const start = text.indexOf(heading);
+    expect(start, `missing section ${heading}`).toBeGreaterThanOrEqual(0);
+    const rows = new Map<string, string[]>();
+    for (const line of text.slice(start).split("\n").slice(1)) {
+      if (line.startsWith("## ")) break;
+      const cells = line.split(/(?<!\\)\|/).slice(1, -1).map((cell) => cell.trim());
+      const key = /^`([^`]+)`/.exec(cells[0] ?? "")?.[1];
+      if (key !== undefined) rows.set(key, cells);
+    }
+    return rows;
+  }
+
+  const fmtDefault = (value: unknown): string => (value === "" ? '`""`' : `\`${String(value)}\``);
+
+  it("documents every input with its declared type, required flag and default — and nothing else", () => {
+    const rows = tableRows("## Inputs");
+    expect([...rows.keys()].sort()).toEqual(Object.keys(call.inputs).sort());
+    for (const [name, declared] of Object.entries(call.inputs)) {
+      const [, type, required, defaultCell] = rows.get(name) ?? [];
+      expect(type, `${name} type`).toBe(declared.type);
+      expect(required, `${name} required`).toBe(declared.required === true ? "yes" : "no");
+      expect(defaultCell, `${name} default`).toBe(fmtDefault(declared.default));
+    }
+  });
+
+  it("documents exactly the declared outputs and secrets", () => {
+    expect([...tableRows("## Outputs").keys()].sort()).toEqual(Object.keys(call.outputs).sort());
+    const secrets = tableRows("## Secrets");
+    expect([...secrets.keys()]).toEqual(Object.keys(call.secrets));
+    expect(secrets.get("github-token")?.[1]).toBe(call.secrets["github-token"]?.required === true ? "yes" : "no");
+  });
+
+  it("maps each workflow input onto the Action input the run step actually receives", () => {
+    const withs = workflow.jobs.canary.steps.find((step) => step.id === "run")?.with ?? {};
+    const mapping = tableRows("## Reusable workflow vs single-step Action inputs");
+    expect(withs["fixtures-pack-version"]).toBe("${{ inputs.fixtures-version }}");
+    expect(mapping.get("fixtures-version")?.[1]).toContain("`fixtures-pack-version`");
+    for (const name of ["protocol", "fail-on-warning", "baseline-report"]) {
+      expect(withs[name], `${name} forwarded`).toBe(`\${{ inputs.${name} }}`);
+      expect(mapping.get(name)?.[2], `${name} mapping`).toBe("Forwarded unchanged.");
+    }
+    expect(withs["github-token"]).toBe("${{ secrets.github-token || github.token }}");
+    expect(withs).not.toHaveProperty("working-directory");
+    expect(withs).not.toHaveProperty("version");
+    expect(withs["upload-report"]).toBe("true");
+    expect(withs.annotations).toBe("true");
+  });
+
+  it("calls the workflow at the v2 line, never at v1, and explains why", () => {
+    const text = docText();
+    expect(text).not.toMatch(/reusable-canary-check\.yml@v1\b/);
+    const refs = [...text.matchAll(/reusable-canary-check\.yml@(\S+)/g)].map((m) => m[1]);
+    expect(refs.length).toBeGreaterThan(0);
+    for (const ref of refs) expect(ref).toMatch(/^v2(\.\d+\.\d+)?$/);
+    expect(text).toContain("## Availability: ships with the v2 line (#840)");
+    expect(text).toContain("No published tag contains it yet.");
+    const security = fs.readFileSync(path.join(REPO_ROOT, "docs", "security-model.md"), "utf8");
+    expect(security).not.toMatch(/reusable-canary-check\.yml@v1\b/);
   });
 });

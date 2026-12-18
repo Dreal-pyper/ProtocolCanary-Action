@@ -47,7 +47,7 @@ secret wired into a job that also runs fork code is enough.
    ```yaml
    jobs:
      canary:
-       uses: StellarCanary/ProtocolCanary-Action/.github/workflows/reusable-canary-check.yml@v1
+       uses: StellarCanary/ProtocolCanary-Action/.github/workflows/reusable-canary-check.yml@v2
        secrets:
          github-token: ${{ github.token }}
    ```
@@ -82,7 +82,7 @@ permissions:
   contents: read
 jobs:
   canary:
-    uses: StellarCanary/ProtocolCanary-Action/.github/workflows/reusable-canary-check.yml@v1
+    uses: StellarCanary/ProtocolCanary-Action/.github/workflows/reusable-canary-check.yml@v2
     with:
       protocol: 28
 ```
