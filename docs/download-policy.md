@@ -4,6 +4,16 @@ D-11 remains blocked. This page separates the Action's behavior today from a
 candidate policy for maintainer review. No redirect is followed by the runtime
 download code, and nothing here grants approval to enable redirect following.
 
+## Redirect rules at a glance
+
+| Rule | Runtime today | Candidate policy (`src/download-policy.ts`, not wired in) |
+|---|---|---|
+| Redirects followed | **None.** `httpsGetFile` (release assets) rejects any 3xx before reading `Location`; `githubFetch` (release metadata and checksum manifests) and `httpsGetText` reject every non-200 status, 3xx included. | Advisory verdicts only; nothing follows a redirect. |
+| Allowed redirect hosts | None. Release asset downloads start only from `github.com`. | Exactly `github.com` and `release-assets.githubusercontent.com` (`ALLOWED_REDIRECT_HOSTS`), compared as exact lowercase hostnames. |
+| Allowed redirect edges | None. | Only the observed `github.com` → `release-assets.githubusercontent.com` hop; the reverse direction and same-host hops are rejected. |
+| Hop limit | 0 (no hop is ever made). | `MAX_REDIRECT_HOPS = 3`: hop indexes `0`, `1` and `2` can pass; index `3` or more is rejected, as is a negative or non-integer index. |
+| `Authorization` header | Attached only to a clean HTTPS URL whose host is exactly `api.github.com` (no userinfo, percent-encoded authority, or non-default port). Release asset downloads and `browser_download_url` manifest requests on `github.com` never carry it. | `getHeadersForUrl` applies the same exact-host rule and also drops empty, whitespace-only, or control-character tokens. No header is ever forwarded across a redirect, because none is followed. |
+
 ## Runtime behavior today
 
 `httpsGetFile` makes one request to an absolute HTTPS release URL hosted on
@@ -87,7 +97,7 @@ strict-integrity rejection path.
 The Action enforces a strict, multi-step cryptographic verification sequence before any prebuilt Engine binary or fixture-pack archive is executed or extracted. The verification lifecycle proceeds as follows:
 
 ### 1. Checksum manifest discovery and retrieval
-When resolving a release version (e.g. `v0.2.0`), the runner queries release asset metadata through `api.github.com`. It identifies the official cryptographic manifest matching `/(sha-?256|sha-?512|checksums?|shasums?)/i` (such as `SHA256SUMS` or `checksums.txt`). The manifest download is bounded by `MAX_CHECKSUM_MANIFEST_BYTES` (1 MiB, exported from `src/http-response.ts`) and a 10-second timeout (`CHECKSUM_REQUEST_TIMEOUT_MS = 10_000` in `src/canary.ts`). When fetching API metadata or manifests from `api.github.com`, the runner attaches an `Authorization: Bearer <token>` header if a token is supplied; requests redirected to asset storage URLs (such as CDN/S3 endpoints) deliberately omit credentials to prevent token leakage.
+When resolving a release version (e.g. `v0.2.0`), the runner queries release asset metadata through `api.github.com`. It identifies the official cryptographic manifest matching `/(sha-?256|sha-?512|checksums?|shasums?)/i` (such as `SHA256SUMS` or `checksums.txt`). The manifest download is bounded by `MAX_CHECKSUM_MANIFEST_BYTES` (1 MiB, exported from `src/http-response.ts`) and a 10-second timeout (`CHECKSUM_REQUEST_TIMEOUT_MS = 10_000` in `src/canary.ts`). Release metadata comes from `api.github.com`, and only those requests carry `Authorization: Bearer <token>` when a token is supplied. The manifest itself is requested from its `browser_download_url` on `github.com`, so it is sent **without** credentials. No request in this sequence follows a redirect: any non-200 response, including a 3xx to asset storage, makes the lookup report "no manifest", which is then handled by the failure modes below.
 
 ### 2. Manifest parsing and digest mapping
 The runner parses the manifest text line by line according to standard `sha256sum` formatting (`<64 lowercase hex digest> [ *]<filename>`). It maps each target platform asset name (e.g. `stellar-canary-linux-x86_64`) to its authoritative expected SHA-256 digest using `parseChecksumManifest` and `selectExpectedChecksum`.
