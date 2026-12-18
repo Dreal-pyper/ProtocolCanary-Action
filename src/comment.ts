@@ -105,9 +105,14 @@ export async function postPullRequestComment(
     core.warning("PR comment skipped: no GitHub token available.");
     return;
   }
-  const repoParts = context.repository.split("/");
-  const [owner, repo] = repoParts;
-  if (repoParts.length !== 2 || !owner || !repo || owner.trim() === "" || repo.trim() === "") {
+  const repositoryParts = context.repository.split("/");
+  const [owner, repo] = repositoryParts;
+  if (
+    repositoryParts.length !== 2 ||
+    !owner ||
+    !repo ||
+    !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(context.repository)
+  ) {
     core.warning("PR comment skipped: invalid repository context.");
     return;
   }

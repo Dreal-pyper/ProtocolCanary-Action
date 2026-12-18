@@ -305,7 +305,7 @@ const VERSION_GATED_FLAGS: readonly VersionGatedFlag[] = [
  * opens for an engine whose vintage is unknown — the Action never passes an
  * argument an older engine would reject. */
 function engineAtLeast(version: string | undefined, min: readonly [number, number, number]): boolean {
-  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version ?? "");
+  const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(version ?? "");
   if (match === null) {
     return false;
   }

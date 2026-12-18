@@ -121,6 +121,7 @@ function mockCanaryEnv(): ChildProcessEnvironment {
   return buildChildEnvironment(process.env, process.platform, [
     "MOCK_CANARY_SCENARIO",
     "MOCK_CANARY_VERSION",
+    "MOCK_CANARY_JUNIT_SCENARIO",
   ]).env;
 }
 
@@ -452,8 +453,17 @@ describe("allow-empty forwarding", () => {
     ["0.1.99", false],
     ["0.2.0", true],
     ["0.2.1", true],
+    ["0.2.10", true],
     ["0.10.0", true],
     ["1.0.0", true],
+    ["10.0.0", true],
+    ["00.2.0", false],
+    ["0.02.0", false],
+    ["0.2.00", false],
+    ["00.3.0", false],
+    ["0.03.0", false],
+    ["0.3.00", false],
+    ["01.0.0", false],
     ["", false],
     ["v0.2.0", false],
     ["0.2", false],
@@ -717,6 +727,28 @@ describe("the five inputs main gated separately are table-driven now (#413)", ()
       expect(notes.some((note) => note.includes(`"${input}"`))).toBe(true);
     }
   });
+
+  it.each(["00.3.0", "0.03.0", "0.3.00", "01.0.0"])(
+    "rejects leading-zero version %j and never forwards version-gated flags (#915)",
+    (malformedVersion) => {
+      const allGated = {
+        ...BASE_INPUTS,
+        allowEmpty: true,
+        networkPassphrase: "Private Network ; October 2026",
+        rpcMaxRetries: 1,
+        rpcRetryDelayMs: 250,
+        failOnWarning: true,
+        offline: true,
+        rpcTimeoutSeconds: 30,
+        maxConcurrency: 8,
+        noCache: true,
+        liveCacheTtlSeconds: 600,
+      };
+      const args = buildCheckArgs(allGated, malformedVersion);
+      expect(args).toEqual(["check", "--format", "json", "--protocol", "28", "--fixtures-dir", "fixtures"]);
+      expect(infoMock).toHaveBeenCalledTimes(10);
+    },
+  );
 });
 
 describe("fixture/surface/cache-dir fail-clearly gate (#458)", () => {
@@ -762,16 +794,16 @@ describe("junit-report rendering through the engine (#423)", () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "canary-junit-"));
     reportPath = path.join(dir, "stellar-canary-report.json");
     fs.writeFileSync(reportPath, JSON.stringify(report({})), "utf8");
-    previousScenario = process.env.MOCK_CANARY_SCENARIO;
-    delete process.env.MOCK_CANARY_SCENARIO;
+    previousScenario = process.env.MOCK_CANARY_JUNIT_SCENARIO;
+    delete process.env.MOCK_CANARY_JUNIT_SCENARIO;
   });
 
   afterEach(() => {
     fs.rmSync(dir, { recursive: true, force: true });
     if (previousScenario === undefined) {
-      delete process.env.MOCK_CANARY_SCENARIO;
+      delete process.env.MOCK_CANARY_JUNIT_SCENARIO;
     } else {
-      process.env.MOCK_CANARY_SCENARIO = previousScenario;
+      process.env.MOCK_CANARY_JUNIT_SCENARIO = previousScenario;
     }
   });
 
@@ -797,7 +829,7 @@ describe("junit-report rendering through the engine (#423)", () => {
   });
 
   it("reports an engine without the report command as a failure, producing nothing", async () => {
-    process.env.MOCK_CANARY_SCENARIO = "junit-unknown";
+    process.env.MOCK_CANARY_JUNIT_SCENARIO = "junit-unknown";
     const outcome = await render();
     expect(outcome.path).toBeUndefined();
     expect(outcome.reason).toContain("exited with code 2");
@@ -806,7 +838,7 @@ describe("junit-report rendering through the engine (#423)", () => {
   });
 
   it("reports a non-zero render exit as a failure, producing nothing", async () => {
-    process.env.MOCK_CANARY_SCENARIO = "junit-fail";
+    process.env.MOCK_CANARY_JUNIT_SCENARIO = "junit-fail";
     const outcome = await render();
     expect(outcome.path).toBeUndefined();
     expect(outcome.reason).toContain("exited with code 5");
@@ -815,7 +847,7 @@ describe("junit-report rendering through the engine (#423)", () => {
   });
 
   it("reports empty engine output as a failure, producing nothing", async () => {
-    process.env.MOCK_CANARY_SCENARIO = "junit-empty";
+    process.env.MOCK_CANARY_JUNIT_SCENARIO = "junit-empty";
     const outcome = await render();
     expect(outcome.path).toBeUndefined();
     expect(outcome.reason).toContain("produced no output");

@@ -122,17 +122,25 @@ describe("maskRpcUrl (#416)", () => {
     expect(maskRpcUrl("https://user:pass@example.com/rpc")).toBe("https://[REDACTED]@example.com/rpc");
   });
 
-  it("masks a query string", () => {
+  it("masks a query string with the [REDACTED] placeholder", () => {
     expect(maskRpcUrl("https://example.com/rpc?token=secret")).toBe("https://example.com/rpc[REDACTED]");
   });
 
-  it("masks a fragment", () => {
+  it("masks a fragment with the [REDACTED] placeholder", () => {
     expect(maskRpcUrl("https://example.com/rpc#secret")).toBe("https://example.com/rpc[REDACTED]");
   });
 
   it("masks userinfo and a query/fragment together", () => {
     expect(maskRpcUrl("https://user:pass@example.com/rpc?token=secret#fragment")).toBe(
       "https://[REDACTED]@example.com/rpc[REDACTED]",
+    );
+  });
+
+  it("redacts secret-like values in the URL path", () => {
+    const token = "ghp_" + "a".repeat(36);
+    expect(maskRpcUrl(`https://example.com/${token}/rpc`)).toBe("https://example.com/[REDACTED]/rpc");
+    expect(maskRpcUrl(`https://example.com/${token}/rpc?x=1`)).toBe(
+      "https://example.com/[REDACTED]/rpc[REDACTED]",
     );
   });
 
@@ -349,5 +357,26 @@ describe("quoteForShell keeps `=` in flag values unquoted (#606)", () => {
     expect(quoteForShell("--rpc-url=https://[REDACTED]@example.com/rpc[REDACTED]")).toBe(
       "'--rpc-url=https://[REDACTED]@example.com/rpc[REDACTED]'",
     );
+  });
+});
+describe("codeSpan table safety (#873)", () => {
+  it("collapses newlines and escapes pipes", () => {
+    expect(codeSpan("a|b")).toBe("`a\\|b`");
+    expect(codeSpan("line1\nline2")).toBe("`line1 line2`");
+    expect(codeSpan("a\r\nb\rc")).toBe("`a b c`");
+    expect(codeSpan("x|`y`\nz")).toBe("``x\\|`y` z``");
+  });
+
+  it("keeps single-line hostile values from adding table columns or rows", () => {
+    const rendered = codeSpan("bad|value\n| --- | --- |\nrow");
+    expect(rendered).not.toContain("\n");
+    expect(rendered).toContain("\\|");
+  });
+
+  it("handles boundary lengths consistently with the documented unbounded delimiter rule", () => {
+    const single = codeSpan("a".repeat(100));
+    expect(single).toBe(`\`${"a".repeat(100)}\``);
+    const ticked = codeSpan("`".repeat(12) + "x");
+    expect(ticked).toBe("`".repeat(13) + " " + "`".repeat(12) + "x " + "`".repeat(13));
   });
 });

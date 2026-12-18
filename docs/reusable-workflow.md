@@ -83,7 +83,7 @@ single-step Action (see the README's
 | `project-root` | string | `.` | Project root relative to the caller's workspace. The workflow looks for `<project-root>/.stellar-canary.toml` and uses `<project-root>/fixtures` as `fixtures-dir`. |
 | `protocol` | number | `28` | Target Stellar protocol version, forwarded as the Action's `protocol` input. |
 | `fixtures-version` | string | `""` | Fixture-pack release tag, e.g. `v1.2.0`. Validated by the Action, but **not forwarded to the engine**: `stellar-canary` has no fixture-pack flag, so the run still reads `<project-root>/fixtures`. Check that pack out into `fixtures-dir` to pin it. |
-| `fail-on-warning` | boolean | `false` | Promote a `warning` result to a failed calling job. |
+| `fail-on-warning` | boolean | `false` | Forwarded directly to the Action's `fail-on-warning` input (`--fail-on-warning` on Protocol-Canary v0.3.0+; older engine releases log a note instead). |
 | `baseline-report` | string | `""` | Path to a previous report. The Action validates that the file exists and is a schemaVersion 1 report for the same target protocol; the engine's diff command is not released, so a supplied baseline leaves `diff-verdict` as `unavailable` and the run is not compared. |
 
 `config` is not an input: the workflow passes `<project-root>/.stellar-canary.toml`
@@ -96,7 +96,7 @@ the CLI's default lookup instead of failing an input validation check.
 |---|---|
 | `report-path` | Absolute path to the generated JSON report, or empty when the Action could not produce one (`status: execution-failed`). |
 | `diff-verdict` | `not-requested` when `baseline-report` is empty, `unavailable` when a baseline was supplied (diffing is not available yet). |
-| `exit-code` | `0` for a successful run after `fail-on-warning` is applied, `1` when the Action step failed or warnings were promoted to a failure. |
+| `exit-code` | `0` for a successful run, `1` when the Action step failed (including warnings promoted by `fail-on-warning` on supporting engines). |
 
 Outputs are available even when the job fails, so a downstream job can react
 with `needs.canary.outputs.exit-code`.
@@ -113,7 +113,7 @@ jobs:
 
 | Secret | Required | Meaning |
 |---|---|---|
-| `github-token` | no | Used only to raise the GitHub REST rate limit while resolving the engine tag's commit. Defaults to the caller's `github.token`; the workflow never logs it. |
+| `github-token` | no | Forwarded directly to the Action's `github-token` input to raise the GitHub REST rate limit while resolving the engine tag's commit. Defaults to the caller's `github.token`; the workflow never logs it. |
 
 ```yaml
 jobs:

@@ -38,7 +38,7 @@ describe("release workflow post-release smoke test (#407)", () => {
     expect(SOURCE).toContain("uses: ./.published-action");
     expect(SOURCE).toContain("config: tests/fixtures/real-engine/offline.stellar-canary.toml");
     expect(SOURCE).toContain("fixtures-dir: tests/fixtures/real-engine/fixtures");
-    expect(SOURCE).toContain('version: "0.1.1"');
+    expect(SOURCE).toContain('version: "0.2.0"');
     expect(SOURCE).toContain("protocol: 28");
     expect(SOURCE).toContain('allow-empty: "false"');
   });
@@ -112,5 +112,27 @@ describe("release workflow post-release smoke test (#407)", () => {
     expect(stepSection, "Line diagnostics: missing steps.canary.outputs.report").toContain("REPORT: ${{ steps.canary.outputs.report }}");
     expect(stepSection, "Line diagnostics: missing status validation check").toContain('[ "$STATUS" != "pass" ]');
     expect(stepSection, "Line diagnostics: missing report file validation check").toContain('[ ! -f "$REPORT" ]');
+  });
+});
+
+describe("release smoke-test engine version (#830)", () => {
+  const smokeJob = SOURCE.slice(SOURCE.indexOf("  smoke-test:"));
+  const versions = [...smokeJob.matchAll(/^\s+version: "([^"]+)"/gm)].map((m) => m[1]);
+
+  it("pins exactly one engine version, and it is not the obsolete 0.1.1", () => {
+    expect(versions).toHaveLength(1);
+    expect(versions[0]).not.toBe("0.1.1");
+  });
+
+  it("matches the engine version consumers get by default from action.yml", () => {
+    const action = fs.readFileSync(path.join(REPO_ROOT, "action.yml"), "utf8");
+    const defaultVersion = /^  version:\r?\n(?:    .*\r?\n)*?    default: "?([0-9.]+)"?\r?$/m.exec(action)?.[1];
+    expect(defaultVersion, "action.yml has no version default").toBeDefined();
+    expect(versions[0]).toBe(defaultVersion);
+  });
+
+  it("keeps the smoke test's pass/count/report verification after the run", () => {
+    expect(smokeJob.indexOf("Run published Action")).toBeLessThan(smokeJob.indexOf("Verify smoke test outputs"));
+    expect(smokeJob).toContain('[ "$STATUS" != "pass" ]');
   });
 });

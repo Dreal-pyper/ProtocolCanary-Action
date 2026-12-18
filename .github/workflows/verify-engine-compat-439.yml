@@ -11,6 +11,14 @@ name: Verification (issues #438, #439)
 # Not part of the documented contract of either issue the way
 # engine-compat.yml is; it exists to produce auditable, reproducible run
 # URLs for docs/releases.md (issue #439 step 6 records them).
+#
+# #823: it is kept, manual-only. It used to also run on pushes to the
+# development branch `feat/436-439-batch`, which no longer exists; that
+# trigger was removed. Its jobs are still the only ones that exercise the
+# Action's own `cargo install --tag` path (action-consumer) and the
+# exit-code suite against a chosen ref, and the run URLs recorded in
+# docs/releases.md came from it. Every engine ref it builds is an explicit,
+# immutable tag (v0.2.0 / v0.1.1) or the `engine_ref` dispatch input.
 
 on:
   workflow_dispatch:
@@ -19,14 +27,6 @@ on:
         description: Protocol-Canary ref for the exit-codes suite (default v0.2.0; use main for unreleased behavior)
         required: false
         default: v0.2.0
-  # Paths-filtered so editing docs while recording results (docs/releases.md)
-  # does not re-run the engine builds; touching the test files or this file
-  # does.
-  push:
-    branches: [feat/436-439-batch]
-    paths:
-      - ".github/workflows/verify-engine-compat-439.yml"
-      - "tests/integration/**"
 
 # Least privilege (#665): every job in this verification workflow only reads
 # public repositories and runs local checks, so top-level and job-level token
@@ -78,6 +78,30 @@ jobs:
           path: engine-legacy
           persist-credentials: false
 
+      - name: Record the Rust toolchain for the Cargo cache key
+        id: rust
+        shell: bash
+        run: echo "version=$(rustc --version | tr -c 'A-Za-z0-9.' '-')" >> "$GITHUB_OUTPUT"
+
+      # #824: reuse the registry, git checkouts and target directories across
+      # runs. The key covers the runner, the toolchain and both engines'
+      # Cargo.lock, so a different dependency set never restores a mismatched
+      # cache. A miss just builds from scratch; `--locked` below still pins
+      # dependency resolution, and Cargo's fingerprints rebuild the freshly
+      # checked-out engine sources themselves.
+      - name: Cache Cargo registry and engine builds
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            engine-under-test/target
+            engine-legacy/target
+          key: cargo-verify-439-pinned-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-${{ hashFiles('engine-under-test/Cargo.lock', 'engine-legacy/Cargo.lock') }}
+          restore-keys: |
+            cargo-verify-439-pinned-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-
+
       - name: Build both engines
         run: |
           (cd engine-under-test && cargo build --release --locked)
@@ -121,6 +145,29 @@ jobs:
           ref: ${{ inputs.engine_ref || 'v0.2.0' }}
           path: engine-under-test
           persist-credentials: false
+
+      - name: Record the Rust toolchain for the Cargo cache key
+        id: rust
+        shell: bash
+        run: echo "version=$(rustc --version | tr -c 'A-Za-z0-9.' '-')" >> "$GITHUB_OUTPUT"
+
+      # #824: reuse the registry, git checkouts and target directories across
+      # runs. The key covers the runner, the toolchain and the engine's
+      # Cargo.lock, so a different dependency set never restores a mismatched
+      # cache. A miss just builds from scratch; `--locked` below still pins
+      # dependency resolution, and Cargo's fingerprints rebuild the freshly
+      # checked-out engine sources themselves.
+      - name: Cache Cargo registry and engine builds
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            engine-under-test/target
+          key: cargo-verify-439-exit-codes-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-${{ hashFiles('engine-under-test/Cargo.lock') }}
+          restore-keys: |
+            cargo-verify-439-exit-codes-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-
 
       - name: Build engine
         run: (cd engine-under-test && cargo build --release --locked)

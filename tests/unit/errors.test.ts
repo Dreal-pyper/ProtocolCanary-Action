@@ -93,6 +93,26 @@ describe("CanaryActionError hierarchy", () => {
 });
 
 describe("describeError", () => {
+  // Issue #862: the documented contract is a single-line message.
+  it.each([
+    ["CRLF", "first line\r\nsecond line"],
+    ["CR", "first line\rsecond line"],
+    ["LF", "first line\nsecond line"],
+  ])("joins %s line breaks in an Error message with a single space", (_label, message) => {
+    const described = describeError(new Error(message));
+
+    expect(described).toBe("first line second line");
+    expect(described).not.toMatch(/[\r\n]/);
+  });
+
+  it("normalizes every line break in a message with mixed endings", () => {
+    expect(describeError(new Error("a\r\nb\rc\nd\n"))).toBe("a b c d ");
+  });
+
+  it("normalizes line breaks in typed Action errors too", () => {
+    expect(describeError(new TimeoutError("timed out\nafter 30s"))).toBe("timed out after 30s");
+  });
+
   it("returns the message of an Error", () => {
     expect(describeError(new Error("boom"))).toBe("boom");
   });

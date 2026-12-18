@@ -131,18 +131,36 @@ describe("workflow security and pinning policy (#408)", () => {
 interface WorkflowStep {
   readonly name?: string;
   readonly uses?: string;
+  readonly run?: string;
+  readonly if?: string;
+  readonly shell?: string;
   readonly with?: Record<string, unknown>;
+}
+
+interface WorkflowStrategy {
+  readonly "fail-fast"?: boolean;
+  readonly matrix?: Record<string, unknown>;
 }
 
 interface WorkflowJob {
   readonly name?: string;
   readonly uses?: string;
+  readonly "runs-on"?: string;
+  readonly "timeout-minutes"?: number;
+  readonly strategy?: WorkflowStrategy;
   readonly permissions?: Record<string, string>;
   readonly steps?: readonly WorkflowStep[];
 }
 
+interface WorkflowConcurrency {
+  readonly group?: string;
+  readonly "cancel-in-progress"?: boolean | string;
+}
+
 interface WorkflowDocument {
+  readonly on?: Record<string, unknown>;
   readonly permissions?: Record<string, string>;
+  readonly concurrency?: WorkflowConcurrency;
   readonly jobs?: Record<string, WorkflowJob>;
 }
 
@@ -355,4 +373,175 @@ describe("workflow job-level permissions and checkout credentials (#618)", () =>
       });
     }
   });
+});
+
+describe("workflow concurrency groups (#818)", () => {
+  const workflows = getWorkflowFiles().map((workflow) => ({
+    ...workflow,
+    document: parseWorkflow(workflow.filename, workflow.content),
+  }));
+
+  it.each(["ci.yml", "test.yml", "test-fork-boundary.yml"])(
+    "%s defines a workflow/ref concurrency group that cancels non-main runs only",
+    (filename) => {
+      const workflow = workflows.find((entry) => entry.filename === filename);
+      expect(workflow, `missing workflow ${filename}`).toBeDefined();
+      const concurrency = workflow?.document.concurrency;
+      expect(concurrency, `${filename} must define top-level concurrency`).toBeDefined();
+      expect(concurrency?.group).toContain("github.workflow");
+      expect(concurrency?.group).toContain("github.ref");
+      expect(concurrency?.["cancel-in-progress"]).toBe("${{ github.ref != 'refs/heads/main' }}");
+    },
+  );
+});
+
+describe("CI actionlint coverage for example workflows (#819)", () => {
+  it("runs actionlint against both .github/workflows/*.yml and examples/*.yml in ci.yml", () => {
+    const ciContent = fs.readFileSync(path.join(WORKFLOWS_DIR, "ci.yml"), "utf8");
+    const ciDoc = parseWorkflow("ci.yml", ciContent);
+    const lintSteps = ciDoc.jobs?.["workflow-lint"]?.steps ?? [];
+    const actionlintStep = lintSteps.find((step) => step.name === "Run actionlint");
+    expect(actionlintStep, "ci.yml workflow-lint job must define a 'Run actionlint' step").toBeDefined();
+    expect(actionlintStep?.run).toContain(".github/workflows/*.yml");
+    expect(actionlintStep?.run).toContain("examples/*.yml");
+  });
+
+  it("ships non-empty valid YAML workflows under examples/", () => {
+    const examplesDir = path.join(REPO_ROOT, "examples");
+    const files = fs.readdirSync(examplesDir).filter((name) => name.endsWith(".yml")).sort();
+    expect(files.length).toBeGreaterThan(0);
+    for (const file of files) {
+      const content = fs.readFileSync(path.join(examplesDir, file), "utf8");
+      const doc = parseWorkflow(`examples/${file}`, content);
+      expect(Object.keys(doc.jobs ?? {}).length, `examples/${file} must define at least one job`).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe("CI root-file guard enforcement (#822)", () => {
+  const ciPath = path.join(WORKFLOWS_DIR, "ci.yml");
+  const ciDoc = parseWorkflow("ci.yml", fs.readFileSync(ciPath, "utf8"));
+
+  it("runs npm run check:root in the main CI test job after checkout and Node.js setup", () => {
+    const steps = ciDoc.jobs?.test?.steps ?? [];
+    const checkoutIndex = steps.findIndex((step) => step.uses?.startsWith("actions/checkout") === true);
+    const setupNodeIndex = steps.findIndex((step) => step.uses?.startsWith("actions/setup-node") === true);
+    const rootGuardIndex = steps.findIndex((step) => step.run?.trim() === "npm run check:root");
+
+    expect(checkoutIndex).toBeGreaterThanOrEqual(0);
+    expect(setupNodeIndex).toBeGreaterThan(checkoutIndex);
+    expect(rootGuardIndex).toBeGreaterThan(setupNodeIndex);
+  });
+});
+
+describe("test.yml and ci.yml stay aligned (#821)", () => {
+  const ci = parseWorkflow("ci.yml", fs.readFileSync(path.join(WORKFLOWS_DIR, "ci.yml"), "utf8"));
+  const test = parseWorkflow("test.yml", fs.readFileSync(path.join(WORKFLOWS_DIR, "test.yml"), "utf8"));
+
+  function stepByName(job: WorkflowJob | undefined, name: string): WorkflowStep | undefined {
+    return job?.steps?.find((step) => step.name === name);
+  }
+
+  it("documents why both workflows exist and points at this test", () => {
+    const source = fs.readFileSync(path.join(WORKFLOWS_DIR, "test.yml"), "utf8");
+    expect(source).toContain("#821: why both test.yml and ci.yml exist");
+    expect(source).toContain('tests/unit/workflow-policy.test.ts ("test.yml and ci.yml stay aligned")');
+  });
+
+  it("keeps the shared test-job steps identical", () => {
+    const shared = ["Checkout", "Install dependencies", "Typecheck", "Lint", "Build", "Verify committed dist/ matches a fresh build"];
+    for (const name of shared) {
+      const ciStep = stepByName(ci.jobs?.test, name);
+      const testStep = stepByName(test.jobs?.test, name);
+      expect(ciStep, `ci.yml test job has no "${name}" step`).toBeDefined();
+      expect(testStep, `test.yml test job has no "${name}" step`).toEqual(ciStep);
+    }
+    const ciNode = stepByName(ci.jobs?.test, "Setup Node.js");
+    const testNode = stepByName(test.jobs?.test, "Setup Node.js");
+    expect(testNode?.uses).toBe(ciNode?.uses);
+    expect(testNode?.with?.cache).toBe(ciNode?.with?.cache);
+  });
+
+  it("runs on the same operating systems, on a Node version ci.yml also covers, with the same timeout", () => {
+    const ciMatrix = ci.jobs?.test?.strategy?.matrix ?? {};
+    const testMatrix = test.jobs?.test?.strategy?.matrix ?? {};
+    expect(testMatrix.os).toEqual(ciMatrix.os);
+    const testNode = stepByName(test.jobs?.test, "Setup Node.js")?.with?.["node-version"];
+    expect(ciMatrix["node-version"] as unknown[]).toContain(testNode);
+    expect(test.jobs?.test?.["timeout-minutes"]).toBe(ci.jobs?.test?.["timeout-minutes"]);
+    expect(test.jobs?.test?.strategy?.["fail-fast"]).toBe(ci.jobs?.test?.strategy?.["fail-fast"]);
+  });
+
+  it("keeps the workflow-lint job's tools, versions and timeout identical", () => {
+    const ciLint = ci.jobs?.["workflow-lint"];
+    const testLint = test.jobs?.["workflow-lint"];
+    expect(testLint?.name).toBe(ciLint?.name);
+    expect(testLint?.["timeout-minutes"]).toBe(ciLint?.["timeout-minutes"]);
+    for (const name of ["Checkout", "Setup Python", "Install zizmor", "Install actionlint", "Run zizmor"]) {
+      expect(stepByName(testLint, name), `workflow-lint step "${name}" differs`).toEqual(stepByName(ciLint, name));
+    }
+    // The actionlint invocation may cover more files in ci.yml, but both must lint every maintained workflow.
+    expect(stepByName(testLint, "Run actionlint")?.run).toContain("actionlint .github/workflows/*.yml");
+    expect(stepByName(ciLint, "Run actionlint")?.run).toContain("actionlint .github/workflows/*.yml");
+  });
+
+  it("preserves each workflow's own triggers and read-only permissions", () => {
+    expect(Object.keys(ci.on ?? {}).sort()).toEqual(["pull_request", "push", "schedule"]);
+    expect(Object.keys(test.on ?? {}).sort()).toEqual(["pull_request", "push"]);
+    expect(test.permissions).toEqual({ contents: "read" });
+    expect(ci.permissions).toEqual({ contents: "read" });
+  });
+});
+
+describe("verify-engine-compat-439.yml has no stale branch dependency (#823)", () => {
+  const source = fs.readFileSync(path.join(WORKFLOWS_DIR, "verify-engine-compat-439.yml"), "utf8");
+  const doc = parseWorkflow("verify-engine-compat-439.yml", source);
+
+  it("no longer references the feat/436-439-batch development branch in configuration", () => {
+    expect(JSON.stringify(doc)).not.toContain("feat/436-439-batch");
+  });
+
+  it("is manual-only and every engine checkout uses an explicit tag or the dispatch input", () => {
+    expect(Object.keys(doc.on ?? {})).toEqual(["workflow_dispatch"]);
+    const refs = Object.values(doc.jobs ?? {})
+      .flatMap((job) => job.steps ?? [])
+      .filter((step) => step.uses?.startsWith("actions/checkout@") === true && step.with?.repository === "StellarCanary/Protocol-Canary")
+      .map((step) => step.with?.ref);
+    expect(refs.length).toBeGreaterThan(0);
+    for (const ref of refs) {
+      expect(String(ref)).toMatch(/^(?:v\d+\.\d+\.\d+|\$\{\{ inputs\.engine_ref \|\| 'v\d+\.\d+\.\d+' \}\})$/);
+    }
+  });
+});
+
+describe("Cargo caching for Engine builds (#824)", () => {
+  const CACHE_ACTION = "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9";
+  const files = ["engine-compat.yml", "verify-engine-compat-439.yml"];
+
+  for (const file of files) {
+    const doc = parseWorkflow(file, fs.readFileSync(path.join(WORKFLOWS_DIR, file), "utf8"));
+    for (const [jobId, job] of Object.entries(doc.jobs ?? {})) {
+      const steps = job.steps ?? [];
+      const buildIndex = steps.findIndex((step) => step.run?.includes("cargo build --release --locked") === true);
+      if (buildIndex === -1) continue;
+
+      it(`${file} ${jobId}: restores a pinned Cargo cache keyed on runner, toolchain and Cargo.lock before building`, () => {
+        const cacheIndex = steps.findIndex((step) => step.uses?.startsWith("actions/cache@") === true);
+        expect(cacheIndex, `${jobId} has no Cargo cache step`).toBeGreaterThanOrEqual(0);
+        expect(cacheIndex).toBeLessThan(buildIndex);
+        const cache = steps[cacheIndex]!;
+        expect(cache.uses).toBe(CACHE_ACTION);
+        const key = String(cache.with?.key);
+        expect(key).toContain("${{ runner.os }}");
+        expect(key).toContain("${{ steps.rust.outputs.version }}");
+        expect(key).toMatch(/hashFiles\('engine-under-test\/Cargo\.lock'/);
+        expect(String(cache.with?.path)).toContain("~/.cargo/registry/cache");
+        expect(String(cache.with?.path)).toContain("engine-under-test/target");
+      });
+
+      it(`${file} ${jobId}: still builds with --locked`, () => {
+        expect(steps[buildIndex]!.run).toContain("cargo build --release --locked");
+      });
+    }
+  }
 });

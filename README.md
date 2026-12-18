@@ -662,7 +662,7 @@ it:
 - `AWS_*`, `AZURE_*`, `GCP_*`, `GOOGLE_*`, `NPM_*`, `NODE_AUTH_TOKEN` — cloud
   and npm credential families.
 - Any name containing `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL`,
-  `PRIVATE_KEY`, `API_KEY`, `ACCESS_KEY`, or `SESSION`, compared
+  `PRIVATE_KEY`, `API_KEY`, `ACCESS_KEY`, `SESSION`, `PASSPHRASE`, or `AUTH`, compared
   case-insensitively. This is the backstop that keeps a `CARGO_*` prefix from
   smuggling a credential through a name nobody enumerated.
 

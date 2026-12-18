@@ -1,4 +1,7 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import {
   buildMatrix,
   DEFAULT_ENGINE_REFS,
@@ -71,6 +74,35 @@ describe("compatibility matrix inputs", () => {
     expect(() => parseReferenceList("bad..ref", "pack-refs")).toThrow("malformed Git reference");
   });
 
+  it("rejects option-like references that start with a hyphen (#812)", () => {
+    for (const reference of ["-n", "--upload-pack=touch /tmp/pwned", "-", "--", "-v0.3.0"]) {
+      for (const label of ["engine-refs", "pack-refs"]) {
+        let message = "";
+        try {
+          parseReferenceList(`main,${reference}`, label);
+        } catch (error) {
+          message = error instanceof Error ? error.message : String(error);
+        }
+        expect(message, `${label} accepted ${JSON.stringify(reference)}`).toContain(`${label} reference 2 starts with "-"`);
+        // The offending value is identified by position, never echoed.
+        if (reference.length > 2) expect(message).not.toContain(reference);
+      }
+    }
+    expect(() => matrixForEvent("workflow_dispatch", "--upload-pack=x", "main")).toThrow('engine-refs reference 1 starts with "-"');
+    expect(() => matrixForEvent("workflow_dispatch", "v0.3.0", "-n")).toThrow('pack-refs reference 1 starts with "-"');
+  });
+
+  it("keeps accepting branch, tag and commit references that merely contain a hyphen (#812)", () => {
+    expect(parseReferenceList("feat/some-branch,v0.3.0-rc.1,protocol-28", "engine-refs")).toEqual([
+      "feat/some-branch",
+      "v0.3.0-rc.1",
+      "protocol-28",
+    ]);
+    expect(parseReferenceList("75ec2c293a44f09d9c8c1f76722a24a2334ac20a", "pack-refs")).toEqual([
+      "75ec2c293a44f09d9c8c1f76722a24a2334ac20a",
+    ]);
+  });
+
   it("rejects excessively long references before matrix generation", () => {
     const reference = `a${"b".repeat(MAX_REFERENCE_LENGTH)}`;
     expect(() => parseReferenceList(reference, "engine-refs")).toThrow("longer than");
@@ -97,6 +129,26 @@ describe("compatibility matrix inputs", () => {
   it("rejects a matrix exceeding the GitHub Actions cell limit", () => {
     const refs = Array.from({ length: MAX_MATRIX_CELLS + 1 }, (_, index) => `ref-${index}`);
     expect(() => buildMatrix(refs, ["main"])).toThrow("limit is 256");
+  });
+
+  it("keeps compat-matrix.yml workflow_dispatch engine-refs default aligned with DEFAULT_ENGINE_REFS (#805)", () => {
+    const workflowPath = path.resolve(__dirname, "../../.github/workflows/compat-matrix.yml");
+    const workflow = parse(readFileSync(workflowPath, "utf8")) as {
+      on?: {
+        workflow_dispatch?: {
+          inputs?: {
+            "engine-refs"?: { default?: string };
+            "pack-refs"?: { default?: string };
+          };
+        };
+      };
+    };
+    expect(workflow.on?.workflow_dispatch?.inputs?.["engine-refs"]?.default).toBe(
+      DEFAULT_ENGINE_REFS.join(","),
+    );
+    expect(workflow.on?.workflow_dispatch?.inputs?.["pack-refs"]?.default).toBe(
+      DEFAULT_PACK_REFS.join(","),
+    );
   });
 });
 
