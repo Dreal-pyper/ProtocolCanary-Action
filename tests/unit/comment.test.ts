@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { buildCommentBody, postPullRequestComment } from "../../src/comment";
+import { COMMENT_REQUEST_TIMEOUT_MS, buildCommentBody, postPullRequestComment } from "../../src/comment";
 
 const context = {
   eventName: "pull_request",
@@ -71,7 +71,18 @@ describe("PR comments", () => {
   });
 
   it("skips malformed repository slugs without calling the API", async () => {
-    for (const repository of ["", "no-slash", "/missing-owner", "missing-repo/"]) {
+    for (const repository of [
+      "",
+      "no-slash",
+      "/missing-owner",
+      "missing-repo/",
+      "owner/repo/extra",
+      "owner//repo",
+      "owner/repo/",
+      "/owner/repo",
+      " /repo",
+      "owner/ ",
+    ]) {
       const request = vi.fn();
       await expect(
         postPullRequestComment("summary", "token", { ...context, repository }, request),
@@ -136,5 +147,73 @@ describe("PR comments", () => {
 
     await expect(postPullRequestComment("summary", "token", context, request)).resolves.toBeUndefined();
     expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("attaches an AbortSignal.timeout signal to lookup and write requests", async () => {
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout");
+    try {
+      const request = vi
+        .fn()
+        .mockResolvedValueOnce({ ok: true, json: async () => [] })
+        .mockResolvedValueOnce({ ok: true });
+
+      await postPullRequestComment("summary", "token", context, request);
+
+      expect(timeoutSpy).toHaveBeenCalledTimes(2);
+      expect(timeoutSpy).toHaveBeenNthCalledWith(1, COMMENT_REQUEST_TIMEOUT_MS);
+      expect(timeoutSpy).toHaveBeenNthCalledWith(2, COMMENT_REQUEST_TIMEOUT_MS);
+      expect(request.mock.calls[0]![1]?.signal).toBeInstanceOf(AbortSignal);
+      expect(request.mock.calls[1]![1]?.signal).toBeInstanceOf(AbortSignal);
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+  });
+
+  it("aborts stalled GitHub API requests after the per-request timeout without throwing", async () => {
+    const request = vi.fn((_url: string | URL | Request, init?: RequestInit) => {
+      return new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal;
+        if (signal?.aborted) {
+          reject(signal.reason);
+          return;
+        }
+        signal?.addEventListener("abort", () => {
+          reject(signal.reason);
+        });
+      });
+    });
+
+    await expect(postPullRequestComment("summary", "token", context, request as unknown as typeof fetch, 15)).resolves.toBeUndefined();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls[0]![1]?.signal?.aborted).toBe(true);
+  });
+
+  it("truncates without splitting a UTF-16 surrogate pair at the boundary", () => {
+    const workflow = "Canary";
+    const job = "check";
+    const prefix = `<!-- protocol-canary-pr-comment:v1 -->\n<!-- workflow-job: ${workflow} / ${job} -->\n`;
+    const suffix = "\n\n_Additional report details omitted to fit the comment limit. See the job summary._";
+    const maxContentLength = 60_000 - prefix.length - suffix.length;
+
+    // Place a 2-code-unit emoji ("🚀") right across index (maxContentLength - 1, maxContentLength)
+    const summaryAtBoundary = `${"a".repeat(maxContentLength - 1)}🚀${"b".repeat(100)}`;
+    const bodyAtBoundary = buildCommentBody(summaryAtBoundary, workflow, job);
+
+    expect(bodyAtBoundary.length).toBeLessThanOrEqual(60_000);
+    expect(bodyAtBoundary.endsWith(suffix)).toBe(true);
+    expect(Buffer.from(bodyAtBoundary, "utf8").toString("utf8")).toBe(bodyAtBoundary);
+    expect(bodyAtBoundary).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+    const keptContent = bodyAtBoundary.slice(prefix.length, bodyAtBoundary.length - suffix.length);
+    expect(keptContent).toBe("a".repeat(maxContentLength - 1));
+
+    // When the surrogate pair fits completely before the cut, it is preserved intact
+    const summaryJustBefore = `${"a".repeat(maxContentLength - 2)}🚀${"b".repeat(100)}`;
+    const bodyJustBefore = buildCommentBody(summaryJustBefore, workflow, job);
+    expect(bodyJustBefore.length).toBe(60_000);
+    expect(Buffer.from(bodyJustBefore, "utf8").toString("utf8")).toBe(bodyJustBefore);
+    expect(bodyJustBefore).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+    expect(bodyJustBefore.slice(prefix.length, bodyJustBefore.length - suffix.length)).toBe(
+      `${"a".repeat(maxContentLength - 2)}🚀`,
+    );
   });
 });
