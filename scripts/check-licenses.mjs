@@ -324,7 +324,7 @@ export function formatAuditSummary(audit) {
  * @param {AuditResult} audit
  * @param {string} [allowlistFile]
  */
-export function formatViolationReport(audit, allowlistFile = ALLOWLIST_FILE) {
+export function formatViolationReport(audit, _allowlistFile = ALLOWLIST_FILE) {
   const lines = [`❌ Found ${audit.violations.length} license violation(s) in production dependencies:`];
   for (const violation of audit.violations) {
     lines.push(`  - ${violation.package}@${violation.version} (License: ${violation.license})`);

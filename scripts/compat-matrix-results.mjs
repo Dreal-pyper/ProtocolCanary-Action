@@ -613,7 +613,7 @@ function runCollectCli() {
   }
   const expectationsError = inputError === undefined ? undefined : errorMessage(inputError);
 
-  let report = collectResults({
+  const report = collectResults({
     matrixJson: process.env.MATRIX_JSON ?? "",
     prepareResult: process.env.PREPARE_RESULT ?? "unknown",
     matrixResult: process.env.MATRIX_RESULT ?? "unknown",
