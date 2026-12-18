@@ -131,6 +131,7 @@ describe("workflow security and pinning policy (#408)", () => {
 interface WorkflowStep {
   readonly name?: string;
   readonly uses?: string;
+  readonly run?: string;
   readonly with?: Record<string, unknown>;
 }
 
@@ -381,4 +382,27 @@ describe("workflow concurrency groups (#818)", () => {
       expect(concurrency?.["cancel-in-progress"]).toBe("${{ github.ref != 'refs/heads/main' }}");
     },
   );
+});
+
+describe("CI actionlint coverage for example workflows (#819)", () => {
+  it("runs actionlint against both .github/workflows/*.yml and examples/*.yml in ci.yml", () => {
+    const ciContent = fs.readFileSync(path.join(WORKFLOWS_DIR, "ci.yml"), "utf8");
+    const ciDoc = parseWorkflow("ci.yml", ciContent);
+    const lintSteps = ciDoc.jobs?.["workflow-lint"]?.steps ?? [];
+    const actionlintStep = lintSteps.find((step) => step.name === "Run actionlint");
+    expect(actionlintStep, "ci.yml workflow-lint job must define a 'Run actionlint' step").toBeDefined();
+    expect(actionlintStep?.run).toContain(".github/workflows/*.yml");
+    expect(actionlintStep?.run).toContain("examples/*.yml");
+  });
+
+  it("ships non-empty valid YAML workflows under examples/", () => {
+    const examplesDir = path.join(REPO_ROOT, "examples");
+    const files = fs.readdirSync(examplesDir).filter((name) => name.endsWith(".yml")).sort();
+    expect(files.length).toBeGreaterThan(0);
+    for (const file of files) {
+      const content = fs.readFileSync(path.join(examplesDir, file), "utf8");
+      const doc = parseWorkflow(`examples/${file}`, content);
+      expect(Object.keys(doc.jobs ?? {}).length, `examples/${file} must define at least one job`).toBeGreaterThan(0);
+    }
+  });
 });

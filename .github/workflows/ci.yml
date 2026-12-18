@@ -39,7 +39,7 @@ jobs:
           version: "1.7.12"
 
       - name: Run actionlint
-        run: actionlint .github/workflows/*.yml
+        run: actionlint .github/workflows/*.yml examples/*.yml
 
       - name: Run zizmor
         run: zizmor .github/workflows
