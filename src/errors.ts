@@ -108,7 +108,8 @@ export function isCanaryActionError(error: unknown): error is CanaryActionError 
  */
 export function describeError(error: unknown): string {
   if (error instanceof Error) {
-    return error.message;
+    // CRLF first, so it becomes one space rather than two.
+    return error.message.replace(/\r\n|\r|\n/g, " ");
   }
   // The default stringification of a thrown plain object or array is
   // "[object Object]", which carries no diagnostic information at all. Such
