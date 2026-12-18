@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -11,6 +11,7 @@ import {
   findPackageJson,
   formatAuditSummary,
   formatViolationReport,
+  getDependencyTree,
   loadAllowlist,
   resolveInstalledPackage,
 } from "../../scripts/check-licenses.mjs";
@@ -257,13 +258,124 @@ describe("check-licenses negative inputs (#908)", () => {
 
   it("rejects invalid allowlist shapes", () => {
     const dir = tempDir();
+    fs.writeFileSync(path.join(dir, ALLOWLIST_FILE), JSON.stringify({}));
+    expect(() => loadAllowlist(dir)).toThrow(/allowedLicenses must be an array/);
     fs.writeFileSync(path.join(dir, ALLOWLIST_FILE), JSON.stringify({ allowedLicenses: "MIT" }));
     expect(() => loadAllowlist(dir)).toThrow(/allowedLicenses must be an array/);
     fs.writeFileSync(path.join(dir, ALLOWLIST_FILE), JSON.stringify({ allowedLicenses: [1] }));
     expect(() => loadAllowlist(dir)).toThrow(/must be strings/);
+    fs.writeFileSync(path.join(dir, ALLOWLIST_FILE), JSON.stringify({ allowedLicenses: ["  "] }));
+    expect(() => loadAllowlist(dir)).toThrow(/must not be empty/);
     fs.writeFileSync(path.join(dir, ALLOWLIST_FILE), JSON.stringify([]));
     expect(() => loadAllowlist(dir)).toThrow(/expected a JSON object/);
+    fs.writeFileSync(
+      path.join(dir, ALLOWLIST_FILE),
+      JSON.stringify({ allowedLicenses: ["MIT"], packageExceptions: [] }),
+    );
+    expect(() => loadAllowlist(dir)).toThrow(/packageExceptions must be an object/);
+    fs.writeFileSync(
+      path.join(dir, ALLOWLIST_FILE),
+      JSON.stringify({ allowedLicenses: ["MIT"], packageExceptions: { "foo@1.0.0": "MIT" } }),
+    );
+    expect(() => loadAllowlist(dir)).toThrow(/packageExceptions\.foo@1\.0\.0 must be an object/);
+    fs.writeFileSync(
+      path.join(dir, ALLOWLIST_FILE),
+      JSON.stringify({ allowedLicenses: ["MIT"], packageExceptions: { "foo@1.0.0": {} } }),
+    );
+    expect(() => loadAllowlist(dir)).toThrow(/packageExceptions\.foo@1\.0\.0\.license must be a string/);
+    fs.writeFileSync(
+      path.join(dir, ALLOWLIST_FILE),
+      JSON.stringify({ allowedLicenses: ["MIT"], packageExceptions: { "foo@1.0.0": { license: "" } } }),
+    );
+    expect(() => loadAllowlist(dir)).toThrow(/packageExceptions\.foo@1\.0\.0\.license must not be empty/);
+    fs.writeFileSync(
+      path.join(dir, ALLOWLIST_FILE),
+      JSON.stringify({
+        allowedLicenses: ["MIT"],
+        packageExceptions: { "foo@1.0.0": { license: "MIT", reason: 42 } },
+      }),
+    );
+    expect(() => loadAllowlist(dir)).toThrow(/packageExceptions\.foo@1\.0\.0\.reason must be a string/);
   });
+
+  it("exits non-zero via CLI when the allowlist has an invalid shape", () => {
+    const dir = tempDir();
+    fs.writeFileSync(path.join(dir, ALLOWLIST_FILE), "{ not json");
+    const malformedResult = spawnSync(process.execPath, [SCRIPT_PATH], {
+      cwd: dir,
+      encoding: "utf8",
+    });
+    expect(malformedResult.status).toBe(1);
+    expect(malformedResult.stderr).toContain("Failed to parse allowlist");
+
+    fs.writeFileSync(
+      path.join(dir, ALLOWLIST_FILE),
+      JSON.stringify({ allowedLicenses: ["MIT"], packageExceptions: { "bad@1.0.0": { license: 123 } } }),
+    );
+    const badShapeResult = spawnSync(process.execPath, [SCRIPT_PATH], {
+      cwd: dir,
+      encoding: "utf8",
+    });
+    expect(badShapeResult.status).toBe(1);
+    expect(badShapeResult.stderr).toContain("packageExceptions.bad@1.0.0.license must be a string");
+  });
+
+  it("reports npm ls failures with structured diagnostics and exits non-zero", () => {
+    const dir = tempDir();
+    fs.writeFileSync(
+      path.join(dir, ALLOWLIST_FILE),
+      JSON.stringify({ allowedLicenses: ["MIT"], packageExceptions: {} }),
+    );
+
+    expect(() => getDependencyTree(dir)).toThrow(/Failed to collect production dependency tree via npm ls/);
+    expect(checkLicenses({ cwd: dir })).toBe(1);
+
+    const cliResult = spawnSync(process.execPath, [SCRIPT_PATH], {
+      cwd: dir,
+      encoding: "utf8",
+    });
+    expect(cliResult.status).toBe(1);
+    expect(cliResult.stderr).toContain("Failed to collect production dependency tree via npm ls");
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "preserves npm ls exit code and stderr without dumping environment, and rejects invalid JSON",
+    () => {
+      const dir = tempDir();
+      const binDir = path.join(dir, "bin");
+      fs.mkdirSync(binDir, { recursive: true });
+      const fakeNpm = path.join(binDir, "npm");
+      const originalPath = process.env.PATH ?? "";
+      const secretEnv = "SUPER_SECRET_SHOULD_NOT_APPEAR_IN_ERROR";
+      process.env.TEST_SECRET_TOKEN_MARKER = secretEnv;
+      process.env.PATH = `${binDir}${path.delimiter}${originalPath}`;
+      try {
+        fs.writeFileSync(fakeNpm, '#!/bin/sh\necho "npm ls failed: lockfile missing" >&2\nexit 2\n', {
+          mode: 0o755,
+        });
+        let caught: unknown;
+        try {
+          getDependencyTree(dir);
+        } catch (error) {
+          caught = error;
+        }
+        expect(caught).toBeInstanceOf(Error);
+        const message = (caught as Error).message;
+        expect(message).toContain("exit code 2");
+        expect(message).toContain("npm ls failed: lockfile missing");
+        expect(message).not.toContain(secretEnv);
+
+        fs.writeFileSync(fakeNpm, '#!/bin/sh\nprintf "{not-json"\n', { mode: 0o755 });
+        expect(() => getDependencyTree(dir)).toThrow(/Failed to parse npm ls output as JSON/);
+
+        fs.writeFileSync(fakeNpm, '#!/bin/sh\nprintf "[]"\n', { mode: 0o755 });
+        expect(() => getDependencyTree(dir)).toThrow(/expected a JSON object/);
+      } finally {
+        process.env.PATH = originalPath;
+        delete process.env.TEST_SECRET_TOKEN_MARKER;
+      }
+    },
+  );
 
   it("terminates on cyclic dependency objects and reports a cycle violation", () => {
     type CyclicNode = { version: string; dependencies: Record<string, CyclicNode> };
