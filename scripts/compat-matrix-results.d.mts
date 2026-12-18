@@ -63,4 +63,8 @@ export function collectResults(options: {
   executionMode: string;
 }): MatrixCollectionReport;
 
+export const CLI_USAGE: string;
+
+export function parseCliArgs(argv?: string[]): { help: true; mode: null } | { help: false; mode: "cell" | "collect" };
+
 export function writeCollectionOutputs(report: MatrixCollectionReport, outputPath: string): void;
