@@ -1,4 +1,4 @@
-import type { CellFacts, ClassifiedCell, ExpectationEntry } from "./classify-compat.mjs";
+import type { CellClassification, CellFacts, ClassifiedCell, ExpectationEntry } from "./classify-compat.mjs";
 
 export type StepOutcome = "success" | "failure" | "cancelled" | "skipped" | "unknown";
 export type CheckOutcome = "completed" | "failure" | "timeout" | "cancelled" | "skipped" | "unknown";
@@ -8,6 +8,8 @@ export interface CellFactsEnvironment {
   CELL_ID?: string | undefined;
   ENGINE_REF?: string | undefined;
   PACK_REF?: string | undefined;
+  PROTOCOL?: string | undefined;
+  WRAPPER_OUTCOME?: string | undefined;
   ENGINE_COMMIT?: string | undefined;
   FIXTURES_COMMIT?: string | undefined;
   ACTION_COMMIT?: string | undefined;
@@ -25,6 +27,7 @@ export interface GeneratedCellFacts {
   cellId: string;
   engineRef: string;
   packRef: string;
+  protocol?: number;
   engineCommit: string | null;
   fixturesCommit: string | null;
   actionCommit: string;
@@ -47,6 +50,23 @@ export interface GeneratedCellFacts {
   ranNoChecks: boolean;
   evidenceError: string | null;
   evidenceFiles: string[];
+  wrapper?: {
+    outcome?: StepOutcome;
+    exitCode?: number | null;
+    evidenceError?: string | null;
+    reportStatus?: CheckStatus | null;
+    statusOutput?: string;
+    passed?: number | null;
+    failures?: number | null;
+    warnings?: number | null;
+    errors?: number | null;
+    total?: number | null;
+    targetProtocol?: number | null;
+    firstDiagnostic?: string;
+    ranNoChecks?: boolean;
+    summaryWritten?: boolean;
+    [key: string]: unknown;
+  } | null;
 }
 
 export interface MatrixWorkflowIssue {
@@ -63,7 +83,12 @@ export interface MatrixCollectionReport {
   runUrl: string;
   executionMode: string;
   expectedCellCount: number;
-  cells: Array<ClassifiedCell & { facts: CellFacts | null }>;
+  cells: Array<ClassifiedCell & {
+    wrapperClassification?: CellClassification | null;
+    wrapperReason?: string | null;
+    wrapperEvidence?: string | null;
+    facts: CellFacts | null;
+  }>;
   issues: MatrixWorkflowIssue[];
   hasFailures: boolean;
   table: string;
@@ -89,5 +114,9 @@ export function collectResults(options: {
   runUrl?: string | undefined;
   executionMode?: string | undefined;
 }): MatrixCollectionReport;
+
+export const CLI_USAGE: string;
+
+export function parseCliArgs(argv?: string[]): { help: true; mode: null } | { help: false; mode: "cell" | "collect" };
 
 export function writeCollectionOutputs(report: MatrixCollectionReport, outputPath: string | undefined): void;

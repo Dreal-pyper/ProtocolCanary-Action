@@ -227,6 +227,8 @@ describe("scripts/run-local.mjs negative cases", () => {
     const isolatedScript = path.join(tmpDir, "scripts", "run-local.mjs");
     fs.mkdirSync(path.dirname(isolatedScript), { recursive: true });
     fs.copyFileSync(SCRIPT, isolatedScript);
+    // #810: the entrypoint guard lives in a sibling module.
+    fs.copyFileSync(path.join(path.dirname(SCRIPT), "is-direct-execution.mjs"), path.join(path.dirname(isolatedScript), "is-direct-execution.mjs"));
     const result = await runScript(["--engine", MOCK_ENGINE, "--input", "version=0.1.0"], {
       scriptPath: isolatedScript,
     });

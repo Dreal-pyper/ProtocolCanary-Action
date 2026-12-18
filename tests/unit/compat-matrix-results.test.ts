@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import * as ts from "typescript";
@@ -11,8 +12,10 @@ import {
   shouldFailJob,
 } from "../../scripts/classify-compat.mjs";
 import {
+  CLI_USAGE,
   collectResults,
   createCellFacts,
+  parseCliArgs,
   writeCellFacts,
   writeCollectionOutputs,
 } from "../../scripts/compat-matrix-results.mjs";
@@ -438,6 +441,244 @@ describe("compatibility matrix cell evidence", () => {
       expect(shouldFailJob(cell.classification)).toBe(false);
     }
   });
+
+  it("classifies passing v0.3.0 cells against protocol-28 and main as supported with docs/compat-expectations.json (#805)", () => {
+    const matrixJson = buildMatrix(["v0.3.0"], ["protocol-28", "main"]);
+    const artifactRoot = temporaryDirectory();
+    const expectations = JSON.parse(readFileSync("docs/compat-expectations.json", "utf8"));
+
+    for (const cell of matrixJson.include) {
+      createArtifact(artifactRoot, cell, {
+        report: {
+          ...report(),
+          toolVersion: "0.3.0",
+        },
+      });
+    }
+
+    const result = collect(artifactRoot, { matrixJson, expectations });
+    expect(result.cells.map((cell) => cell.classification)).toEqual(["supported", "supported"]);
+    expect(result.hasFailures).toBe(false);
+  });
+});
+
+describe("protocol 30 and Action-wrapper matrix facts (#784, #785)", () => {
+  function reportFor(protocol: 28 | 30, status: "pass" | "fail" = "pass", empty = false) {
+    return {
+      schemaVersion: 1,
+      toolVersion: "0.3.0",
+      targetProtocol: protocol,
+      project: { name: "fixtures", type: "generic-stellar" },
+      status,
+      counts: {
+        total: empty ? 0 : 1,
+        passed: !empty && status === "pass" ? 1 : 0,
+        failed: !empty && status === "fail" ? 1 : 0,
+        warnings: 0,
+        errors: 0,
+        skipped: 0,
+      },
+      results: empty ? [] : [{
+        testId: "cap-84-or-cap-88-fixture",
+        protocol,
+        surface: "xdr",
+        status,
+        summary: status === "fail" ? "CAP-88 mismatch" : "Fixture passed",
+        durationMs: 4,
+      }],
+    };
+  }
+
+  function setup(options: {
+    protocol?: 28 | 30;
+    wrapper?: "none" | "pass" | "fail-report" | "missing-report" | "protocol-mismatch";
+    status?: "pass" | "fail";
+  } = {}) {
+    const root = temporaryDirectory();
+    const protocol = options.protocol ?? 30;
+    const cell = buildMatrix(["v0.3.0"], ["protocol-30"], protocol).include[0]!;
+    const artifactRoot = path.join(root, "cell-facts");
+    const evidenceDir = path.join(artifactRoot, `cell-facts-${cell.cell_id}`);
+    mkdirSync(evidenceDir, { recursive: true });
+    writeFileSync(path.join(evidenceDir, "build.stdout"), "ok\n");
+    writeFileSync(path.join(evidenceDir, "build.stderr"), "");
+    writeFileSync(path.join(evidenceDir, "stderr.txt"), "");
+    writeFileSync(path.join(evidenceDir, "exit-code.txt"), options.status === "fail" ? "1\n" : "0\n");
+    writeFileSync(path.join(evidenceDir, "report.json"), JSON.stringify(reportFor(protocol, options.status ?? "pass")));
+    const wrapperMode = options.wrapper ?? "none";
+    if (wrapperMode !== "none") {
+      writeFileSync(path.join(evidenceDir, "wrapper-exit-code.txt"), wrapperMode === "pass" ? "0\n" : "1\n");
+      writeFileSync(path.join(evidenceDir, "wrapper-summary.md"), "# summary\n");
+      writeFileSync(path.join(evidenceDir, "wrapper-status.txt"), `${options.status ?? "pass"}\n`);
+      if (wrapperMode === "missing-report") {
+        writeFileSync(path.join(evidenceDir, "wrapper-report.json"), "{ broken");
+      } else if (wrapperMode === "protocol-mismatch") {
+        writeFileSync(path.join(evidenceDir, "wrapper-report.json"), JSON.stringify(reportFor(28, options.status ?? "pass")));
+      } else if (wrapperMode === "fail-report") {
+        writeFileSync(path.join(evidenceDir, "wrapper-report.json"), JSON.stringify(reportFor(protocol, "fail")));
+        writeFileSync(path.join(evidenceDir, "wrapper-status.txt"), "fail\n");
+      } else {
+        writeFileSync(path.join(evidenceDir, "wrapper-report.json"), JSON.stringify(reportFor(protocol, "pass")));
+      }
+    }
+    const facts = writeCellFacts({
+      evidenceDir,
+      env: {
+        CELL_ID: cell.cell_id,
+        ENGINE_REF: cell.engine_ref,
+        PACK_REF: cell.pack_ref,
+        PROTOCOL: String(protocol),
+        EXECUTION_MODE: "offline-xdr",
+        ENGINE_COMMIT,
+        FIXTURES_COMMIT,
+        ACTION_COMMIT,
+        RUN_URL,
+        ENGINE_CHECKOUT_OUTCOME: "success",
+        FIXTURES_CHECKOUT_OUTCOME: "success",
+        BUILD_OUTCOME: "success",
+        CHECK_OUTCOME: "success",
+        ...(wrapperMode === "none" ? {} : { WRAPPER_OUTCOME: "success" }),
+      },
+    });
+    const result = collectResults({
+      matrixJson: { include: [cell] },
+      prepareResult: "success",
+      matrixResult: "success",
+      artifactRoot,
+      expectations: [],
+      actionCommit: ACTION_COMMIT,
+      runUrl: RUN_URL,
+      executionMode: "offline-xdr",
+    });
+    return { facts, result };
+  }
+
+  it("records protocol 30 in cell facts and rejects a report for the wrong protocol", () => {
+    const ok = setup({ protocol: 30 });
+    expect(ok.facts.protocol).toBe(30);
+    expect(ok.facts.evidenceError).toBeNull();
+    expect(ok.result.cells[0]!.classification).toBe("supported");
+
+    const root = temporaryDirectory();
+    const cell = buildMatrix(["v0.3.0"], ["protocol-30"], 30).include[0]!;
+    const dir = path.join(root, `cell-facts-${cell.cell_id}`);
+    mkdirSync(dir, { recursive: true });
+    for (const name of ["build.stdout", "build.stderr", "stderr.txt"]) writeFileSync(path.join(dir, name), "");
+    writeFileSync(path.join(dir, "exit-code.txt"), "0\n");
+    writeFileSync(path.join(dir, "report.json"), JSON.stringify(reportFor(28)));
+    const facts = writeCellFacts({
+      evidenceDir: dir,
+      env: {
+        CELL_ID: cell.cell_id, ENGINE_REF: cell.engine_ref, PACK_REF: cell.pack_ref, PROTOCOL: "30",
+        EXECUTION_MODE: "offline-xdr", ENGINE_COMMIT, FIXTURES_COMMIT, ACTION_COMMIT, RUN_URL,
+        ENGINE_CHECKOUT_OUTCOME: "success", FIXTURES_CHECKOUT_OUTCOME: "success",
+        BUILD_OUTCOME: "success", CHECK_OUTCOME: "success",
+      },
+    });
+    expect(facts.evidenceError).toMatch(/targetProtocol/);
+  });
+
+  it("classifies a valid Action-wrapper run separately from the CLI result", () => {
+    const { facts, result } = setup({ protocol: 30, wrapper: "pass" });
+    expect(facts.wrapper).not.toBeNull();
+    expect(facts.wrapper?.summaryWritten).toBe(true);
+    expect(result.cells[0]!.classification).toBe("supported");
+    expect(result.cells[0]!.wrapperClassification).toBe("supported");
+    expect(result.hasFailures).toBe(false);
+    expect(result.table).toContain("| Engine | Pack | Classification | Wrapper | Reason | Evidence |");
+  });
+
+  it("does not let a CLI pass hide a failing or incomplete Action-wrapper cell", () => {
+    const failedWrapper = setup({ protocol: 30, wrapper: "fail-report" });
+    expect(failedWrapper.result.cells[0]!.classification).toBe("supported");
+    expect(failedWrapper.result.cells[0]!.wrapperClassification).toBe("unexpected-failure");
+    expect(failedWrapper.result.hasFailures).toBe(true);
+
+    const missingReport = setup({ protocol: 30, wrapper: "missing-report" });
+    expect(missingReport.result.cells[0]!.classification).toBe("supported");
+    expect(missingReport.result.cells[0]!.wrapperClassification).toBe("infrastructure");
+    expect(missingReport.result.hasFailures).toBe(true);
+
+    const wrongProtocol = setup({ protocol: 30, wrapper: "protocol-mismatch" });
+    expect(wrongProtocol.result.cells[0]!.wrapperClassification).toBe("infrastructure");
+  });
+});
+
+describe("compat-matrix-results CLI argument validation and help (#817)", () => {
+  const scriptPath = path.resolve(__dirname, "..", "..", "scripts", "compat-matrix-results.mjs");
+
+  function runCli(args: string[], cwd?: string) {
+    return spawnSync(process.execPath, [scriptPath, ...args], {
+      cwd: cwd ?? temporaryDirectory(),
+      encoding: "utf8",
+      env: { ...process.env },
+    });
+  }
+
+  it("parses supported modes and help flags", () => {
+    expect(parseCliArgs(["cell"])).toEqual({ help: false, mode: "cell" });
+    expect(parseCliArgs(["collect"])).toEqual({ help: false, mode: "collect" });
+    expect(parseCliArgs(["--help"])).toEqual({ help: true, mode: null });
+    expect(parseCliArgs(["-h"])).toEqual({ help: true, mode: null });
+    expect(parseCliArgs(["cell", "--help"])).toEqual({ help: true, mode: null });
+    expect(parseCliArgs(["collect", "-h"])).toEqual({ help: true, mode: null });
+  });
+
+  it("rejects unknown flags, unexpected positional arguments, and missing or invalid modes in parseCliArgs", () => {
+    expect(() => parseCliArgs([])).toThrow(/Expected 'cell' or 'collect' mode.*Usage:/);
+    expect(() => parseCliArgs(["invalid"])).toThrow(/Expected 'cell' or 'collect' mode.*Usage:/);
+    expect(() => parseCliArgs(["--unknown"])).toThrow(/Unknown option "--unknown".*Usage:/);
+    expect(() => parseCliArgs(["cell", "--verbose"])).toThrow(/Unknown option "--verbose".*Usage:/);
+    expect(() => parseCliArgs(["collect", "-x"])).toThrow(/Unknown option "-x".*Usage:/);
+    expect(() => parseCliArgs(["cell", "extra"])).toThrow(/Unexpected positional argument "extra".*Usage:/);
+    expect(() => parseCliArgs(["collect", "extra1", "extra2"])).toThrow(/Unexpected positional argument "extra1".*Usage:/);
+    expect(() => parseCliArgs(["cell", "collect"])).toThrow(/Unexpected positional argument "collect".*Usage:/);
+  });
+
+  it.each(["--help", "-h"])("prints usage and exits 0 for %s without processing results", (flag) => {
+    const cwd = temporaryDirectory();
+    const res = runCli([flag], cwd);
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain(CLI_USAGE.trimEnd());
+    expect(res.stderr).toBe("");
+    expect(existsSync(path.join(cwd, "compat-matrix.json"))).toBe(false);
+  });
+
+  it("prints usage and exits 0 for mode followed by --help without running the mode", () => {
+    const cwd = temporaryDirectory();
+    const res = runCli(["collect", "--help"], cwd);
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain("Usage:");
+    expect(res.stderr).toBe("");
+    expect(existsSync(path.join(cwd, "compat-matrix.json"))).toBe(false);
+  });
+
+  it("exits non-zero with a usage hint for unknown flags", () => {
+    const cwd = temporaryDirectory();
+    const res = runCli(["cell", "--bogus"], cwd);
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain('Unknown option "--bogus"');
+    expect(res.stderr).toContain("Usage:");
+    expect(res.stdout).toBe("");
+  });
+
+  it("exits non-zero with a usage hint for unexpected positional arguments", () => {
+    const cwd = temporaryDirectory();
+    const res = runCli(["collect", "unexpected-arg"], cwd);
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain('Unexpected positional argument "unexpected-arg"');
+    expect(res.stderr).toContain("Usage:");
+    expect(res.stdout).toBe("");
+    expect(existsSync(path.join(cwd, "compat-matrix.json"))).toBe(false);
+  });
+
+  it("exits non-zero with a usage hint when no mode is provided", () => {
+    const cwd = temporaryDirectory();
+    const res = runCli([], cwd);
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain("Expected 'cell' or 'collect' mode");
+    expect(res.stderr).toContain("Usage:");
+  });
 });
 
 describe("compat script JSDoc and .d.mts declaration synchronization (#813)", () => {
@@ -511,6 +752,9 @@ describe("compat script JSDoc and .d.mts declaration synchronization (#813)", ()
       const dtsType = dtsChecker.getTypeOfSymbolAtLocation(dtsSym, dtsSource!);
       const jsSig = jsType.getCallSignatures()[0];
       const dtsSig = dtsType.getCallSignatures()[0];
+      if (!jsSig && !dtsSig) {
+        continue;
+      }
       expect(jsSig, `${exportName} JS call signature`).toBeDefined();
       expect(dtsSig, `${exportName} .d.mts call signature`).toBeDefined();
       expect(

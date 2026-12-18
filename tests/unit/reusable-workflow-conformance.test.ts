@@ -453,6 +453,17 @@ describe("test-reusable-workflow conformance (#370)", () => {
 
     expect(reusableSource).not.toMatch(/:\s*write\b/);
   });
+
+  it("forwards fail-on-warning and github-token through Action inputs and keeps project-root scoped to config/fixtures-dir", () => {
+    const reusableSource = fs.readFileSync(REUSABLE_PATH, "utf8").replace(/\r\n/g, "\n");
+    expect(reusableSource).toContain("fail-on-warning: ${{ inputs.fail-on-warning }}");
+    expect(reusableSource).toContain("github-token: ${{ secrets.github-token || github.token }}");
+    expect(reusableSource).not.toContain("FAIL_ON_WARNING:");
+    expect(reusableSource).not.toContain("GITHUB_TOKEN:");
+    expect(reusableSource).toContain("config: ${{ steps.paths.outputs.config }}");
+    expect(reusableSource).toContain("fixtures-dir: ${{ steps.paths.outputs.fixtures-dir }}");
+    expect(reusableSource).not.toMatch(/^\s+working-directory:/m);
+  });
 });
 
 function stageUnpackedFixture(): string {
