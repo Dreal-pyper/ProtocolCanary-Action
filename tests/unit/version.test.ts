@@ -104,6 +104,10 @@ function nextLink(page: number): string {
   return `<https://api.github.com/repos/StellarCanary/Protocol-Canary/tags?per_page=100&page=${String(page)}>; rel="next"`;
 }
 
+const VALID_SHA = "0123456789abcdef0123456789abcdef01234567";
+const UPPER_SHA = "0123456789ABCDEF0123456789ABCDEF01234567";
+const MIXED_SHA = "0123456789AbCdEf0123456789aBcDeF01234567";
+
 const originalToken = process.env.GITHUB_TOKEN;
 
 afterEach(() => {
@@ -147,9 +151,9 @@ describe("resolveVersion", () => {
   });
 
   it("resolves a matching tag to its commit sha", async () => {
-    const calls = mockHttpsPages([{ body: tagsBody([{ name: "v0.1.0", sha: "abc123" }]) }]);
+    const calls = mockHttpsPages([{ body: tagsBody([{ name: "v0.1.0", sha: VALID_SHA }]) }]);
     const resolved = await resolveVersion("0.1.0");
-    expect(resolved).toEqual({ version: "0.1.0", tag: "v0.1.0", commitSha: "abc123" });
+    expect(resolved).toEqual({ version: "0.1.0", tag: "v0.1.0", commitSha: VALID_SHA });
     // A first-page match must not fetch a second page.
     expect(calls).toHaveLength(1);
   });
@@ -178,12 +182,12 @@ describe("resolveVersion", () => {
     vi.useFakeTimers();
     const calls = mockHttpsPages([
       { statusCode: 503, body: "" },
-      { body: tagsBody([{ name: "v0.1.0", sha: "abc123" }]) },
+      { body: tagsBody([{ name: "v0.1.0", sha: VALID_SHA }]) },
     ]);
     const pending = resolveVersion("0.1.0");
 
     await vi.advanceTimersByTimeAsync(250);
-    await expect(pending).resolves.toMatchObject({ commitSha: "abc123" });
+    await expect(pending).resolves.toMatchObject({ commitSha: VALID_SHA });
 
     expect(calls).toHaveLength(2);
     expect(vi.mocked(core.warning)).not.toHaveBeenCalled();
@@ -334,7 +338,7 @@ describe("resolveVersion", () => {
   });
 
   it("sends an Authorization: Bearer header when an explicit token is supplied", async () => {
-    const calls = mockHttpsPages([{ body: tagsBody([{ name: "v0.1.0", sha: "abc123" }]) }]);
+    const calls = mockHttpsPages([{ body: tagsBody([{ name: "v0.1.0", sha: VALID_SHA }]) }]);
     await resolveVersion("0.1.0", { token: "ghp_explicit" });
     expect(calls[0]?.headers.Authorization).toBe("Bearer ghp_explicit");
     // The unauthenticated User-Agent/Accept contract is unchanged.
@@ -343,14 +347,14 @@ describe("resolveVersion", () => {
 
   it("treats a whitespace-only explicit token as no token", async () => {
     delete process.env.GITHUB_TOKEN;
-    const calls = mockHttpsPages([{ body: tagsBody([{ name: "v0.1.0", sha: "abc123" }]) }]);
+    const calls = mockHttpsPages([{ body: tagsBody([{ name: "v0.1.0", sha: VALID_SHA }]) }]);
     await resolveVersion("0.1.0", { token: " \t\n " });
     expect(calls[0]?.headers.Authorization).toBeUndefined();
   });
 
   it("falls back to GITHUB_TOKEN from the environment when no explicit token is given", async () => {
     process.env.GITHUB_TOKEN = "ghp_from_env";
-    const calls = mockHttpsPages([{ body: tagsBody([{ name: "v0.1.0", sha: "abc123" }]) }]);
+    const calls = mockHttpsPages([{ body: tagsBody([{ name: "v0.1.0", sha: VALID_SHA }]) }]);
     await resolveVersion("0.1.0");
     expect(calls[0]?.headers.Authorization).toBe("Bearer ghp_from_env");
   });
@@ -360,30 +364,30 @@ describe("resolveVersion", () => {
     // empty secret never produces a bad header. An explicit whitespace-only
     // token — not just an unset GITHUB_TOKEN — must land on that same path.
     delete process.env.GITHUB_TOKEN;
-    const calls = mockHttpsPages([{ body: tagsBody([{ name: "v0.1.0", sha: "abc123" }]) }]);
+    const calls = mockHttpsPages([{ body: tagsBody([{ name: "v0.1.0", sha: VALID_SHA }]) }]);
     const resolved = await resolveVersion("0.1.0", { token: "   " });
     expect(calls[0]?.headers).not.toHaveProperty("Authorization");
     // The unauthenticated lookup still succeeds and pins the commit.
-    expect(resolved).toEqual({ version: "0.1.0", tag: "v0.1.0", commitSha: "abc123" });
+    expect(resolved).toEqual({ version: "0.1.0", tag: "v0.1.0", commitSha: VALID_SHA });
   });
 
   it("sends no Authorization header when no token is available", async () => {
     delete process.env.GITHUB_TOKEN;
-    const calls = mockHttpsPages([{ body: tagsBody([{ name: "v0.1.0", sha: "abc123" }]) }]);
+    const calls = mockHttpsPages([{ body: tagsBody([{ name: "v0.1.0", sha: VALID_SHA }]) }]);
     const resolved = await resolveVersion("0.1.0");
     expect(calls[0]?.headers.Authorization).toBeUndefined();
     // Preserves the existing unauthenticated first-page-match behavior.
-    expect(resolved.commitSha).toBe("abc123");
+    expect(resolved.commitSha).toBe(VALID_SHA);
   });
 
   it("paginates across pages, following Link rel=next, until the tag is found", async () => {
     const calls = mockHttpsPages([
-      { body: tagsBody([{ name: "v9.9.9", sha: "zzz" }]), link: nextLink(2) },
-      { body: tagsBody([{ name: "v9.9.8", sha: "yyy" }]), link: nextLink(3) },
-      { body: tagsBody([{ name: "v0.1.0", sha: "abc123" }]) },
+      { body: tagsBody([{ name: "v9.9.9", sha: VALID_SHA }]), link: nextLink(2) },
+      { body: tagsBody([{ name: "v9.9.8", sha: VALID_SHA }]), link: nextLink(3) },
+      { body: tagsBody([{ name: "v0.1.0", sha: VALID_SHA }]) },
     ]);
     const resolved = await resolveVersion("0.1.0");
-    expect(resolved.commitSha).toBe("abc123");
+    expect(resolved.commitSha).toBe(VALID_SHA);
     expect(calls).toHaveLength(3);
     expect(calls[1]?.url).toContain("page=2");
     expect(calls[2]?.url).toContain("page=3");
@@ -392,8 +396,8 @@ describe("resolveVersion", () => {
   it("keeps the Authorization header on every paginated request", async () => {
     process.env.GITHUB_TOKEN = "ghp_from_env";
     const calls = mockHttpsPages([
-      { body: tagsBody([{ name: "v9.9.9", sha: "zzz" }]), link: nextLink(2) },
-      { body: tagsBody([{ name: "v0.1.0", sha: "abc123" }]) },
+      { body: tagsBody([{ name: "v9.9.9", sha: VALID_SHA }]), link: nextLink(2) },
+      { body: tagsBody([{ name: "v0.1.0", sha: VALID_SHA }]) },
     ]);
     await resolveVersion("0.1.0");
     expect(calls).toHaveLength(2);
@@ -429,13 +433,13 @@ describe("resolveVersion", () => {
       '<https://api.github.com/repos/StellarCanary/Protocol-Canary/tags?per_page=100&page=5>; rel="last"',
     ];
     const calls = mockHttpsPages([
-      { body: tagsBody([{ name: "v9.9.9", sha: "zzz" }]), link: linkArray },
-      { body: tagsBody([{ name: "v0.1.0", sha: "abc123" }]) },
+      { body: tagsBody([{ name: "v9.9.9", sha: VALID_SHA }]), link: linkArray },
+      { body: tagsBody([{ name: "v0.1.0", sha: VALID_SHA }]) },
     ]);
 
     const resolved = await resolveVersion("0.1.0");
 
-    expect(resolved.commitSha).toBe("abc123");
+    expect(resolved.commitSha).toBe(VALID_SHA);
     expect(calls).toHaveLength(2);
     expect(calls[1]?.url).toContain("page=2");
   });
@@ -475,8 +479,51 @@ describe("resolveVersion", () => {
     expect(calls[0]?.url).toBe("https://api.github.com/repos/StellarCanary/Protocol-Canary/tags?per_page=100");
     expect(calls.some(({ url }) => url === insecureNextPage)).toBe(false);
     expect(vi.mocked(core.debug)).toHaveBeenCalledWith(
-      expect.stringContaining(`refusing unsafe GitHub URL ${insecureNextPage}: URL must use HTTPS`),
+      expect.stringContaining(`refusing unsafe GitHub pagination URL ${insecureNextPage}`),
     );
+  });
+
+  it.each([
+    ["non-GitHub host", "https://untrusted.host.test/tags?page=2"],
+    ["lookalike subdomain suffix", "https://api.github.com.attacker.example/repos/StellarCanary/Protocol-Canary/tags?page=2"],
+    ["github.com web host", "https://github.com/StellarCanary/Protocol-Canary/tags?page=2"],
+    ["non-default port", "https://api.github.com:8443/repos/StellarCanary/Protocol-Canary/tags?page=2"],
+    ["userinfo in authority", "https://user:pass@api.github.com/repos/StellarCanary/Protocol-Canary/tags?page=2"],
+  ])("rejects a pagination link with %s before issuing any follow-up request (#893)", async (_label, untrustedNextPage) => {
+    const calls = mockHttpsPages([
+      {
+        body: tagsBody([{ name: "v9.9.9", sha: VALID_SHA }]),
+        link: `<${untrustedNextPage}>; rel="next"`,
+      },
+      {
+        body: tagsBody([{ name: "v0.1.0", sha: VALID_SHA }]),
+      },
+    ]);
+
+    const resolved = await resolveVersion("0.1.0", { token: "secret-token" });
+
+    expect(resolved).toEqual({ version: "0.1.0", tag: "v0.1.0", commitSha: undefined });
+    expect(calls).toHaveLength(1);
+    expect(calls.some(({ url }) => url === untrustedNextPage)).toBe(false);
+    expect(vi.mocked(core.warning)).not.toHaveBeenCalled();
+    expect(vi.mocked(core.debug)).toHaveBeenCalledWith(
+      expect.stringContaining(`refusing unsafe GitHub pagination URL ${untrustedNextPage}`),
+    );
+  });
+
+  it("follows valid exact api.github.com pagination links with uppercase host or explicit :443 (#893)", async () => {
+    const validNext = "https://API.GITHUB.COM:443/repos/StellarCanary/Protocol-Canary/tags?per_page=100&page=2";
+    const calls = mockHttpsPages([
+      { body: tagsBody([{ name: "v9.9.9", sha: VALID_SHA }]), link: `<${validNext}>; rel="next"` },
+      { body: tagsBody([{ name: "v0.1.0", sha: VALID_SHA }]) },
+    ]);
+
+    const resolved = await resolveVersion("0.1.0", { token: "secret-token" });
+
+    expect(resolved.commitSha).toBe(VALID_SHA);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.url).toBe(validNext);
+    expect(calls[1]?.headers.Authorization).toBe("Bearer secret-token");
   });
 
   it("caps pagination at MAX_TAG_PAGES when the Link header never terminates", async () => {
@@ -505,7 +552,7 @@ describe("resolveVersion", () => {
 
   it("prefers explicit options.token over GITHUB_TOKEN environment variable", async () => {
     process.env.GITHUB_TOKEN = "env-token";
-    const calls = mockHttpsPages([{ body: tagsBody([{ name: "v0.1.0", sha: "sha-123" }]) }]);
+    const calls = mockHttpsPages([{ body: tagsBody([{ name: "v0.1.0", sha: VALID_SHA }]) }]);
 
     await resolveVersion("0.1.0", { token: "explicit-token" });
 
@@ -514,29 +561,45 @@ describe("resolveVersion", () => {
 
   it("falls back to GITHUB_TOKEN when options.token is whitespace-only", async () => {
     process.env.GITHUB_TOKEN = "env-token";
-    const calls = mockHttpsPages([{ body: tagsBody([{ name: "v0.1.0", sha: "sha-123" }]) }]);
+    const calls = mockHttpsPages([{ body: tagsBody([{ name: "v0.1.0", sha: VALID_SHA }]) }]);
 
     await resolveVersion("0.1.0", { token: "   \t  \n " });
 
     expect(calls[0]?.headers.Authorization).toBe("Bearer env-token");
   });
 
-  it("attaches Authorization header only when request host is api.github.com", async () => {
+  it.each([
+    ["uppercase 40-hex SHA", UPPER_SHA],
+    ["mixed-case 40-hex SHA", MIXED_SHA],
+  ])("preserves valid %s values (#893)", async (_label, sha) => {
+    mockHttpsPages([{ body: tagsBody([{ name: "v0.1.0", sha }]) }]);
+
+    const resolved = await resolveVersion("0.1.0");
+
+    expect(resolved).toEqual({ version: "0.1.0", tag: "v0.1.0", commitSha: sha });
+  });
+
+  it.each([
+    ["abbreviated hex SHA", "abc123"],
+    ["39-character hex SHA", "a".repeat(39)],
+    ["41-character hex SHA", "a".repeat(41)],
+    ["non-hex characters in 40-char string", "g".repeat(40)],
+    ["SHA with trailing whitespace", `${VALID_SHA} `],
+    ["SHA with leading whitespace", ` ${VALID_SHA}`],
+  ])("rejects malformed commit SHA (%s) and falls back to tag-only pinning (#893)", async (_label, badSha) => {
     const calls = mockHttpsPages([
-      {
-        body: tagsBody([{ name: "v9.9.9", sha: "other" }]),
-        link: '<https://untrusted.host.test/tags?page=2>; rel="next"',
-      },
-      {
-        body: tagsBody([{ name: "v0.1.0", sha: "sha-123" }]),
-      },
+      { body: tagsBody([{ name: "v0.1.0", sha: badSha }]), link: nextLink(2) },
+      { body: tagsBody([{ name: "v0.1.0", sha: VALID_SHA }]) },
     ]);
 
-    await resolveVersion("0.1.0", { token: "secret-token" });
+    const resolved = await resolveVersion("0.1.0");
 
-    expect(calls).toHaveLength(2);
-    expect(calls[0]?.headers.Authorization).toBe("Bearer secret-token");
-    expect(calls[1]?.headers.Authorization).toBeUndefined();
+    expect(resolved).toEqual({ version: "0.1.0", tag: "v0.1.0", commitSha: undefined });
+    expect(calls).toHaveLength(1);
+    expect(vi.mocked(core.warning)).not.toHaveBeenCalled();
+    expect(vi.mocked(core.debug)).toHaveBeenCalledWith(
+      expect.stringContaining("unexpected commit sha for tag v0.1.0"),
+    );
   });
 });
 
@@ -632,7 +695,9 @@ describe("bounded tag pages (#500)", () => {
     vi.mocked(https.get).mockImplementation((_url, _options, callback) => {
       queueMicrotask(() => {
         callback!(response as unknown as Parameters<NonNullable<typeof callback>>[0]);
-        const bytes = kind === "split" ? Buffer.from('[{"name":"v0.2.0","commit":{"sha":"é"}}]') : body.subarray(0, kind === "short" ? 100 : MAX_API_RESPONSE_BYTES);
+        const bytes = kind === "split"
+          ? Buffer.from(`[{"name":"v0.2.0-é","commit":{"sha":"${"a".repeat(40)}"}}]`)
+          : body.subarray(0, kind === "short" ? 100 : MAX_API_RESPONSE_BYTES);
         const split = kind === "split" ? bytes.indexOf(0xc3) + 1 : bytes.length;
         const chunks = [bytes.subarray(0, split), bytes.subarray(split)];
         if (kind === "oversized" || kind === "lying") chunks.push(Buffer.from(" "));
@@ -645,8 +710,8 @@ describe("bounded tag pages (#500)", () => {
       });
       return request as unknown as ReturnType<typeof https.get>;
     });
-    const result = await resolveVersion("0.2.0");
-    expect(result.commitSha).toBe(kind === "exact" ? "a".repeat(40) : kind === "split" ? "é" : undefined);
+    const result = await resolveVersion(kind === "split" ? "0.2.0-é" : "0.2.0");
+    expect(result.commitSha).toBe(kind === "exact" || kind === "split" ? "a".repeat(40) : undefined);
     if (kind === "header") expect(delivered).toBe(0);
     if (kind !== "exact" && kind !== "split") {
       expect(destroyed).toHaveBeenCalled();

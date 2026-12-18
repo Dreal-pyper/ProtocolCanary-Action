@@ -4,6 +4,7 @@ import { InvalidInputError } from "./errors";
 import { MAX_API_RESPONSE_BYTES } from "./http-response";
 import { GitHubRequestError, githubFetch } from "./github";
 import { resolveGithubToken } from "./inputs";
+import { isExactGithubApiUrl } from "./safe-url";
 
 /**
  * Single point of control for where this Action installs Protocol-Canary from.
@@ -252,8 +253,12 @@ function resolveToken(explicitToken: string | undefined): string | undefined {
   return resolveGithubToken(explicitToken);
 }
 
+/** Full 40-character hexadecimal Git commit SHA (case-insensitive). */
+const COMMIT_SHA_PATTERN = /^[0-9a-f]{40}$/i;
+
 /**
- * Extracts the `rel="next"` URL from a GitHub `Link` header, if present.
+ * Extracts the `rel="next"` URL from a GitHub `Link` header, if present, and
+ * verifies that it targets the exact GitHub REST API host over HTTPS.
  * The header looks like:
  *
  *   <https://api.github.com/...&page=2>; rel="next", <...&page=5>; rel="last"
@@ -266,7 +271,11 @@ function parseNextLink(header: string | string[] | undefined): string | undefine
   for (const part of value.split(",")) {
     const match = /<([^>]+)>\s*;\s*rel="next"/.exec(part);
     if (match !== null) {
-      return match[1];
+      const nextUrl = match[1];
+      if (nextUrl === undefined || !isExactGithubApiUrl(nextUrl)) {
+        throw new Error(`refusing unsafe GitHub pagination URL ${String(nextUrl)}`);
+      }
+      return nextUrl;
     }
   }
   return undefined;
@@ -302,9 +311,12 @@ async function resolveTagCommit(tag: string, explicitToken: string | undefined):
   for (let page = 0; page < MAX_TAG_PAGES && url !== undefined; page++) {
     const { tags, next } = await fetchTagsPage(url, token);
     const match = tags.find((entry) => entry.name === tag);
-    const sha = match?.commit?.sha;
-    if (typeof sha === "string" && sha.length > 0) {
-      return sha;
+    if (match !== undefined) {
+      const sha = match.commit?.sha;
+      if (typeof sha === "string" && COMMIT_SHA_PATTERN.test(sha)) {
+        return sha;
+      }
+      throw new Error(`unexpected commit sha for tag ${tag} in ${CANARY_REPO_OWNER}/${CANARY_REPO_NAME} tags`);
     }
     url = next;
   }
