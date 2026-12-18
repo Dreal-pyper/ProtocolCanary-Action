@@ -4,9 +4,15 @@ export declare class BuildError extends Error {
   constructor(message: string);
 }
 export declare function readSizeBudget(guardPath?: string): number;
+export declare function validateBuildMetafile(
+  metafile: unknown,
+  buildOptions: { entryPoints?: unknown; outfile?: unknown; sourcemap?: unknown },
+  cwd?: string,
+): { outfile: string; entryPoint: string; outputs: string[] };
 export declare function runBuild(options?: {
   buildOptions?: Record<string, unknown>;
   guardPath?: string;
   cwd?: string;
   log?: { log: (...args: unknown[]) => void; error: (...args: unknown[]) => void };
+  esbuild?: (options: Record<string, unknown>) => Promise<{ metafile?: unknown }>;
 }): Promise<{ bundlePath: string; bundleBytes: number; budgetBytes: number }>;

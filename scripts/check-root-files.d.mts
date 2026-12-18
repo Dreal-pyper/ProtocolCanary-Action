@@ -23,11 +23,20 @@ export function findStaleAllowlistEntries(
   allowed: ReadonlySet<string> | readonly string[],
 ): string[];
 
+/** Thrown when `git ls-files -z` cannot be run or exits unsuccessfully (#809). */
+export class TrackedFilesError extends Error {
+  constructor(message: string);
+}
+
 /**
  * Queries git for all tracked files in the repository.
  * Uses `git ls-files -z` to safely handle file names with unusual characters.
+ * Throws {@link TrackedFilesError} when git is missing or the command fails.
  */
-export function getTrackedFiles(repoRoot?: string): string[];
+export function getTrackedFiles(
+  repoRoot?: string,
+  exec?: typeof import("node:child_process").execFileSync,
+): string[];
 
 /**
  * Main entry point for the CLI guard.

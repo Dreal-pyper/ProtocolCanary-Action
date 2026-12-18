@@ -1,19 +1,22 @@
 import type * as actionsCore from "@actions/core";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
+import type * as runnerModule from "../../src/runner";
+
 /*
- * Issue #438: how the Action translates the REAL engine's exit codes 1, 2, 3
- * and 4 — and its skipped[] output — into a status, step failure, summary
- * and annotations. end-to-end.test.ts covers these paths only against the
- * mock engine (written by the same team as the mapping), and
- * real-engine.test.ts covers only passes/empty-runs; this file runs the real
- * engine named by STELLAR_CANARY_BIN through freshly generated, tiny fixture
- * packs and asserts the documented mapping end to end.
+ * Issue #438 & #806: how the Action translates the REAL engine's exit codes
+ * 1, 2, 3, 4, and 6 — and its skipped[] output — into a status, step failure,
+ * coverage-state, summary, and redacted diagnostic annotations.
+ * end-to-end.test.ts covers these paths only against the mock engine (written
+ * by the same team as the mapping), and real-engine.test.ts covers only
+ * passes/empty-runs; this file runs the real engine named by
+ * STELLAR_CANARY_BIN through freshly generated, tiny fixture packs and asserts
+ * the documented mapping end to end.
  *
  * Like real-engine.test.ts, the file skips cleanly when STELLAR_CANARY_BIN
  * is unset, so plain `npm test` is unchanged for contributors without an
@@ -22,9 +25,24 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
  * without a single packet leaving the machine. Each case is time-bounded so
  * a retrying engine still finishes inside its 30s budget.
  *
- * Engine ground truth (checked, not assumed):
+ * Engine ground truth (checked against Protocol-Canary v0.3.0):
  * - exit contract: 0 pass, 1 compatibility_failure, 2 configuration_error,
- *   3 execution_error, 4 invalid_fixture (docs/json-report-contract.md).
+ *   3 execution_error, 4 invalid_fixture, 5 internal_error,
+ *   6 verification_failure (crates/canary-core/src/errors.rs).
+ * - Exit code 6 (`VerificationFailure`) is emitted by
+ *   `stellar-canary fixture-pack verify` (added in v0.3.0) when a fixture
+ *   pack's canonical digest or file checksum mismatches `registry.json`;
+ *   the exit-6 test skips automatically if STELLAR_CANARY_BIN predates
+ *   `fixture-pack`.
+ * - Exit code 5 (`InternalError`) is NOT included because it has no
+ *   deterministic, portable reproduction on `stellar-canary check` without
+ *   injecting OS/environmental faults: in Protocol-Canary v0.3.0,
+ *   `CanaryError::Git` degrades to null metadata, `CacheStore::get`/`put`
+ *   ignores cache errors during `check`, `resolve_cache_dir` maps directory
+ *   creation errors to `CanaryError::Configuration` (exit 2), and the
+ *   remaining `CanaryError::Internal` / `CanaryError::Cache` paths require
+ *   an unreadable/unlinked CWD on `std::env::current_dir()`, a `cache clear`
+ *   I/O permission failure, or a broken stdout pipe on `completions`.
  * - skipped[] entries carry fixtureId, surface, reason; `skipped[].code`
  *   does NOT exist in v0.2.0 (canary-report/src/json.rs at v0.2.0) — it was
  *   added on main afterwards (canary-core/src/report.rs, "UNSUPPORTED_…"
@@ -44,6 +62,24 @@ const { setFailedMock, errorMock, warningMock, infoMock } = vi.hoisted(() => ({
 vi.mock("@actions/core", async (importOriginal) => {
   const actual = await importOriginal<typeof actionsCore>();
   return { ...actual, setFailed: setFailedMock, error: errorMock, warning: warningMock, info: infoMock };
+});
+
+// Allows the exit-6 test to invoke `stellar-canary fixture-pack verify` against
+// the REAL binary without replacing the engine process with a mock; all other
+// cases leave `overrideArgs` undefined so `actual.runCheck` runs `check` verbatim.
+let overrideArgs: readonly string[] | undefined;
+
+vi.mock("../../src/runner", async (importOriginal) => {
+  const actual = await importOriginal<typeof runnerModule>();
+  return {
+    ...actual,
+    runCheck: (
+      binaryPath: string,
+      args: readonly string[],
+      timeoutMs: number,
+      options?: runnerModule.RunCheckOptions,
+    ) => actual.runCheck(binaryPath, overrideArgs ?? args, timeoutMs, options),
+  };
 });
 
 // Tag lookup must not reach the network; resolveVersion degrades to
@@ -118,7 +154,7 @@ function engineVersion(binary: string): string {
  * config, a runner environment, and clean INPUT_* state. */
 function setUp(
   version: string,
-  options: { pack: "exit1" | "exit2" | "exit3" | "exit4" | "exit4-two-invalid" | "skipped" },
+  options: { pack: "exit1" | "exit2" | "exit3" | "exit4" | "exit4-two-invalid" | "exit6" | "skipped" },
 ): Case {
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "canary-exit-code-"));
   const packDir = path.join(workDir, "fixtures");
@@ -208,6 +244,37 @@ function setUp(
       fs.writeFileSync(
         path.join(packDir, "p28-xdr-broken-two.toml"),
         invalidToml("p28-xdr-broken-two"),
+      );
+      break;
+    }
+    case "exit6": {
+      // A valid XDR fixture paired with a registry.json manifest whose
+      // pack_digest intentionally mismatches the computed pack digest:
+      // `stellar-canary fixture-pack verify` (v0.3.0+) deterministically
+      // exits with code 6 (VerificationFailure).
+      fs.writeFileSync(
+        path.join(packDir, "p28-xdr-cap83-verify.toml"),
+        xdrFixture("p28-xdr-cap83-verify", 28, "roundtrip"),
+      );
+      fs.writeFileSync(
+        path.join(packDir, "registry.json"),
+        JSON.stringify(
+          {
+            registry_version: 1,
+            protocol: 28,
+            fixtures: [
+              {
+                id: "p28-xdr-cap83-verify",
+                path: "p28-xdr-cap83-verify.toml",
+                sha256: "0".repeat(64),
+                payloads: [],
+              },
+            ],
+            pack_digest: `sha256:${"0".repeat(64)}`,
+          },
+          null,
+          2,
+        ),
       );
       break;
     }
@@ -301,11 +368,14 @@ function readOutputs(outputPath: string): Record<string, string> {
 const binary = process.env.STELLAR_CANARY_BIN;
 const enabled = binary !== undefined && binary !== "" && process.platform !== "win32";
 const version = enabled ? engineVersion(binary) : "0.0.0";
+const supportsFixturePack =
+  enabled && spawnSync(binary as string, ["fixture-pack", "--help"], { encoding: "utf8" }).status === 0;
 
-describe.skipIf(!enabled)(`Real-engine exit codes 1/2/3/4 and skips (engine ${version})`, () => {
+describe.skipIf(!enabled)(`Real-engine exit codes 1/2/3/4/6 and skips (engine ${version})`, () => {
   let current: Case | undefined;
 
   afterEach(() => {
+    overrideArgs = undefined;
     if (current) fs.rmSync(current.workDir, { recursive: true, force: true });
     current = undefined;
     for (const key of ENV_KEYS) delete process.env[key];
@@ -464,6 +534,43 @@ describe.skipIf(!enabled)(`Real-engine exit codes 1/2/3/4 and skips (engine ${ve
       expect(String(setFailedMock.mock.calls[0]?.[0])).toContain("exit code 4");
       expect(readOutputs(current.outputPath).status).toBe("execution-failed");
       expect(fs.readdirSync(current.packDir)).toHaveLength(2);
+    },
+    CASE_BUDGET_MS,
+  );
+
+  // Issue #806: exit code 6 (VerificationFailure) is emitted by
+  // `stellar-canary fixture-pack verify` (v0.3.0+) on a controlled checksum /
+  // pack-digest mismatch. Skipped if STELLAR_CANARY_BIN predates `fixture-pack`.
+  it.skipIf(!supportsFixturePack)(
+    "exit 6: a fixture-pack checksum mismatch exits 6 and surfaces status=execution-failed, coverage-state=none, and redacted diagnostics",
+    async () => {
+      current = setUp(version, { pack: "exit6" });
+      overrideArgs = ["fixture-pack", "verify", current.packDir];
+      await runAction();
+
+      expect(setFailedMock).toHaveBeenCalledTimes(1);
+      const reason = String(setFailedMock.mock.calls[0]?.[0]);
+      expect(reason).toContain("could not be executed");
+      expect(reason).toContain("exit code 6");
+
+      const outputs = readOutputs(current.outputPath);
+      expect(outputs.status).toBe("execution-failed");
+      expect(outputs.passed).toBe("0");
+      expect(outputs.total).toBe("0");
+      expect(outputs["coverage-state"]).toBe("none");
+
+      const summary = fs.readFileSync(SUMMARY_PATH, "utf8");
+      expect(summary).toContain("🚫 **ERROR**");
+      expect(summary).toContain("exit code 6");
+      expect(summary).toContain("pack digest mismatch");
+      expect(summary).not.toContain(current.workDir);
+
+      const annotations = errorMock.mock.calls.map((call) => String(call[0])).join("\n");
+      expect(annotations).toContain("exit code 6");
+      expect(annotations).toContain("pack digest mismatch");
+      expect(annotations).not.toContain(current.workDir);
+
+      expect(fs.existsSync(current.reportPath)).toBe(false);
     },
     CASE_BUDGET_MS,
   );

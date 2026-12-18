@@ -7,6 +7,7 @@ import { parse, parseAllDocuments } from "yaml";
 
 import { getInputs } from "../../src/inputs";
 import { run } from "../../src/main";
+import { describeExitCode } from "../../src/output";
 import type { ResolvedVersion } from "../../src/version";
 import type * as artifactModule from "../../src/artifact";
 import type * as canaryModule from "../../src/canary";
@@ -517,6 +518,78 @@ describe("example workflows only pass declared inputs (#412)", () => {
           }
         }
       }
+    }
+  });
+});
+
+/**
+ * #833: docs/contracts.md summarises the input and output inventory. It must
+ * name exactly what action.yml declares and must not carry a point-in-time
+ * "checked against main at <sha>" stamp that silently goes stale.
+ */
+describe("docs/contracts.md input and output summary matches action.yml (#833)", () => {
+  const contracts = fs.readFileSync(path.join(REPO_ROOT, "docs", "contracts.md"), "utf8");
+
+  function bulletNames(label: "Inputs" | "Outputs"): string[] {
+    const match = new RegExp(`^- ${label}: ([\\s\\S]*?)\\.\\r?\\n(?:- |$)`, "m").exec(contracts);
+    expect(match, `docs/contracts.md has no "- ${label}:" bullet`).not.toBeNull();
+    return [...match![1]!.matchAll(/`([^`]+)`/g)].map((m) => m[1]!);
+  }
+
+  it("lists every declared input exactly once and nothing else", () => {
+    const documented = bulletNames("Inputs");
+    expect(new Set(documented).size, "docs/contracts.md lists an input twice").toBe(documented.length);
+    expect([...documented].sort()).toEqual([...declaredInputs()].sort());
+  });
+
+  it("lists every declared output exactly once and nothing else", () => {
+    const documented = bulletNames("Outputs");
+    expect(new Set(documented).size, "docs/contracts.md lists an output twice").toBe(documented.length);
+    expect([...documented].sort()).toEqual([...declaredOutputs()].sort());
+  });
+
+  it("only names declared inputs as the incomplete-contract inputs", () => {
+    const incomplete = /^- (`[^\r\n]+`) are\r?\n?\s*the inputs whose contract work is incomplete/m.exec(contracts);
+    expect(incomplete, "docs/contracts.md no longer names the incomplete-contract inputs").not.toBeNull();
+    for (const [, name] of incomplete![1]!.matchAll(/`([^`]+)`/g)) {
+      expect(declaredInputs(), `docs/contracts.md calls "${name}" incomplete but action.yml does not declare it`).toContain(name);
+    }
+  });
+
+  it("does not pin the summary to a stale commit stamp", () => {
+    expect(contracts).not.toMatch(/Checked against `main` at `[0-9a-f]{7,40}`/);
+  });
+});
+
+describe("docs/contracts.md exit-code table and test references stay in sync (#804)", () => {
+  it("documents exit codes 0-6 matching describeExitCode and references existing test files", () => {
+    const contractsPath = path.join(REPO_ROOT, "docs", "contracts.md");
+    const contracts = fs.readFileSync(contractsPath, "utf8");
+
+    expect(contracts).not.toContain("tests/unit/exit-codes.test.ts");
+
+    const sectionStart = contracts.indexOf("## Engine exit codes");
+    const sectionEnd = contracts.indexOf("## Execution receipt fields");
+    expect(sectionStart).toBeGreaterThan(-1);
+    expect(sectionEnd).toBeGreaterThan(sectionStart);
+    const exitSection = contracts.slice(sectionStart, sectionEnd);
+
+    for (let code = 0; code <= 6; code += 1) {
+      const info = describeExitCode(code);
+      const rowPattern = new RegExp(`^\\|\\s*\`${code}\`\\s*\\|\\s*\`${info.category}\`\\s*\\|`, "m");
+      expect(
+        exitSection,
+        `docs/contracts.md must document exit code ${code} with category "${info.category}"`,
+      ).toMatch(rowPattern);
+    }
+
+    const referencedTests = [...contracts.matchAll(/`(tests\/[^`]+\.test\.ts)`/g)].map((m) => m[1] ?? "");
+    expect(referencedTests.length).toBeGreaterThan(0);
+    for (const relPath of referencedTests) {
+      expect(
+        fs.existsSync(path.join(REPO_ROOT, relPath)),
+        `docs/contracts.md references "${relPath}" which does not exist`,
+      ).toBe(true);
     }
   });
 });

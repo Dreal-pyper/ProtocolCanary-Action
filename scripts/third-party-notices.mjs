@@ -1,3 +1,4 @@
+// @ts-check
 import { build } from "esbuild";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -21,11 +22,50 @@ const REVIEWED_LICENSES = new Set([
 const LICENSE_FILE_PATTERN = /^(LICENSE|LICENCE|COPYING)/i;
 const NOTICE_FILE_PATTERN = /^NOTICE/i;
 const INVENTORY_LINE = /^NOTICES-PACKAGE: (.+)$/;
+const USAGE = `Generate deterministic third-party license notices for bundled dependencies.
 
+Usage:
+  node scripts/third-party-notices.mjs [options]
+
+Options:
+  --output <file>   Write notices to <file> (default: ${OUTPUT_FILE})
+  --stdout          Write notices to stdout instead of a file
+  -h, --help        Show this help message and exit
+`;
+
+/**
+ * @typedef {{
+ *   name: string,
+ *   text: string,
+ * }} ShippedTextFile
+ */
+
+/**
+ * @typedef {{
+ *   name: string,
+ *   version: string,
+ *   location: string,
+ *   license: string,
+ *   repository: string,
+ *   licenseFiles: ShippedTextFile[],
+ *   noticeFiles: ShippedTextFile[],
+ *   flags: string[],
+ * }} BundledCopy
+ */
+
+/**
+ * @param {string} text
+ * @returns {string}
+ */
 function normalizeNewlines(text) {
   return text.replace(/\r\n?/g, "\n");
 }
 
+/**
+ * @param {string} input
+ * @param {string} root
+ * @returns {{ location: string, absolute: string } | undefined}
+ */
 function packageDirectoryForInput(input, root) {
   const segments = input.replace(/\\/g, "/").split("/");
   const nodeModulesIndex = segments.lastIndexOf("node_modules");
@@ -44,7 +84,13 @@ function packageDirectoryForInput(input, root) {
   return { location, absolute: path.resolve(root, location) };
 }
 
+/**
+ * @param {string} directory
+ * @param {RegExp} pattern
+ * @returns {ShippedTextFile[]}
+ */
 function shippedTextFiles(directory, pattern) {
+  /** @type {fs.Dirent[]} */
   let entries;
   try {
     entries = fs.readdirSync(directory, { withFileTypes: true });
@@ -60,6 +106,10 @@ function shippedTextFiles(directory, pattern) {
     }));
 }
 
+/**
+ * @param {unknown} license
+ * @returns {string}
+ */
 function licenseLabel(license) {
   if (typeof license === "string" && license !== "") {
     return license;
@@ -70,21 +120,34 @@ function licenseLabel(license) {
   return JSON.stringify(license);
 }
 
+/**
+ * @param {Record<string, unknown>} manifest
+ * @returns {string}
+ */
 function repositoryUrl(manifest) {
   const value = manifest.repository;
   if (typeof value === "string" && value !== "") {
     return value;
   }
-  if (typeof value === "object" && value !== null && typeof value.url === "string") {
+  if (typeof value === "object" && value !== null && "url" in value && typeof value.url === "string") {
     return value.url;
   }
   return "(no repository URL declared)";
 }
 
+/**
+ * @param {string} location
+ * @param {string} absolute
+ * @returns {BundledCopy}
+ */
 function readCopy(location, absolute) {
+  /** @type {Record<string, unknown>} */
   let manifest = {};
   try {
-    manifest = JSON.parse(fs.readFileSync(path.join(absolute, "package.json"), "utf8"));
+    const parsed = JSON.parse(fs.readFileSync(path.join(absolute, "package.json"), "utf8"));
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      manifest = /** @type {Record<string, unknown>} */ (parsed);
+    }
   } catch {
     manifest = {};
   }
@@ -93,6 +156,7 @@ function readCopy(location, absolute) {
   const license = manifest.license;
   const licenseFiles = shippedTextFiles(absolute, LICENSE_FILE_PATTERN);
   const noticeFiles = shippedTextFiles(absolute, NOTICE_FILE_PATTERN);
+  /** @type {string[]} */
   const flags = [];
   if (licenseFiles.length === 0) {
     flags.push("NEEDS MAINTAINER REVIEW: no license text shipped");
@@ -121,6 +185,13 @@ function readCopy(location, absolute) {
   };
 }
 
+/**
+ * Compares two bundled package copies deterministically by name, version, and location.
+ *
+ * @param {BundledCopy} left
+ * @param {BundledCopy} right
+ * @returns {number}
+ */
 export function compareCopies(left, right) {
   if (left.name !== right.name) return left.name < right.name ? -1 : 1;
   if (left.version !== right.version) return left.version < right.version ? -1 : 1;
@@ -128,18 +199,27 @@ export function compareCopies(left, right) {
   return 0;
 }
 
+/**
+ * Collects metadata and license texts for every package copy bundled into `dist/index.js`.
+ *
+ * @param {string} [root]
+ * @returns {Promise<BundledCopy[]>}
+ */
 export async function collectBundledCopies(root = DEFAULT_ROOT) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "third-party-notices-"));
   try {
-    const result = await build({
-      ...BUILD_OPTIONS,
-      absWorkingDir: root,
-      outfile: path.join(tmpDir, "dist", "index.js"),
-      metafile: true,
-    });
+    const result = await build(
+      /** @type {import("esbuild").BuildOptions} */ ({
+        ...BUILD_OPTIONS,
+        absWorkingDir: root,
+        outfile: path.join(tmpDir, "dist", "index.js"),
+        metafile: true,
+      }),
+    );
     if (result.metafile === undefined) {
       throw new Error("esbuild did not return a metafile");
     }
+    /** @type {Map<string, string>} */
     const directories = new Map();
     for (const input of Object.keys(result.metafile.inputs)) {
       const directory = packageDirectoryForInput(input, root);
@@ -155,7 +235,14 @@ export async function collectBundledCopies(root = DEFAULT_ROOT) {
   }
 }
 
+/**
+ * Extracts `NOTICES-PACKAGE` keys from generated notice text.
+ *
+ * @param {string} text
+ * @returns {string[]}
+ */
 export function inventoryKeys(text) {
+  /** @type {string[]} */
   const keys = [];
   for (const line of text.split("\n")) {
     const match = INVENTORY_LINE.exec(line.trimEnd());
@@ -166,8 +253,15 @@ export function inventoryKeys(text) {
   return keys;
 }
 
+/**
+ * Generates deterministic third-party notices for all bundled dependencies.
+ *
+ * @param {string} [root]
+ * @returns {Promise<string>}
+ */
 export async function generateNotices(root = DEFAULT_ROOT) {
   const copies = await collectBundledCopies(root);
+  /** @type {Map<string, BundledCopy[]>} */
   const groups = new Map();
   for (const copy of copies) {
     const group = groups.get(copy.license);
@@ -194,7 +288,7 @@ export async function generateNotices(root = DEFAULT_ROOT) {
   ];
 
   for (const license of [...groups.keys()].sort()) {
-    const group = groups.get(license).slice().sort(compareCopies);
+    const group = (groups.get(license) ?? []).slice().sort(compareCopies);
     lines.push(`## LICENSE GROUP: ${license}`, "");
     for (const copy of group) {
       lines.push(
@@ -216,23 +310,59 @@ export async function generateNotices(root = DEFAULT_ROOT) {
   return `${lines.join("\n").replace(/\n+$/, "")}\n`;
 }
 
+/**
+ * @param {string} targetPath
+ * @returns {string}
+ */
+function resolveRealPath(targetPath) {
+  try {
+    return fs.realpathSync(targetPath);
+  } catch {
+    return path.resolve(targetPath);
+  }
+}
+
 const isDirectExecution =
-  process.argv[1] !== undefined && fileURLToPath(import.meta.url) === path.resolve(process.argv[1]);
+  process.argv[1] !== undefined &&
+  resolveRealPath(fileURLToPath(import.meta.url)) === resolveRealPath(path.resolve(process.argv[1]));
 
 if (isDirectExecution) {
   const args = process.argv.slice(2);
+  /** @type {string | undefined} */
   let outputPath = path.join(DEFAULT_ROOT, OUTPUT_FILE);
+  let showHelp = false;
+
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
-    if (arg === "--stdout") {
+    if (arg === "--help" || arg === "-h") {
+      showHelp = true;
+    } else if (arg === "--stdout") {
       outputPath = undefined;
-    } else if (arg === "--output" && args[index + 1] !== undefined) {
+    } else if (arg === "--output") {
+      const value = args[index + 1];
+      if (value === undefined || value.trim() === "") {
+        console.error("Missing file path for --output. Run with --help for usage.");
+        process.exit(2);
+      }
       index++;
-      outputPath = path.resolve(args[index]);
+      outputPath = path.resolve(value);
+      const existingStat = fs.statSync(outputPath, { throwIfNoEntry: false });
+      if (existingStat !== undefined && existingStat.isDirectory()) {
+        console.error(`Output path for --output is a directory, expected a file path: ${outputPath}. Run with --help for usage.`);
+        process.exit(2);
+      }
+    } else if (typeof arg === "string" && arg.startsWith("-")) {
+      console.error(`Unknown option: ${arg}. Run with --help for usage.`);
+      process.exit(2);
     } else {
-      console.error(`Unknown argument: ${String(arg)}`);
+      console.error(`Unexpected argument: ${String(arg)}. Run with --help for usage.`);
       process.exit(2);
     }
+  }
+
+  if (showHelp) {
+    process.stdout.write(USAGE);
+    process.exit(0);
   }
 
   try {
