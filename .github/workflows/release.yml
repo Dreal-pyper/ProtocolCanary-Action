@@ -218,7 +218,11 @@ jobs:
         with:
           config: tests/fixtures/real-engine/offline.stellar-canary.toml
           fixtures-dir: tests/fixtures/real-engine/fixtures
-          version: "0.1.1"
+          # #830: smoke-test the published release with the engine version
+          # consumers get by default (action.yml `version` default). 0.2.0 has
+          # passed the offline real-engine suite (docs/releases.md) and the
+          # scheduled compat matrix's protocol-28 cells.
+          version: "0.2.0"
           protocol: 28
           allow-empty: "false"
 

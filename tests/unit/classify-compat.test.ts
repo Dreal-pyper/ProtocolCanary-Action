@@ -1,5 +1,3 @@
-// eslint-disable-next-line @typescript-eslint/ban-ts-comment
-// @ts-nocheck - untyped .mjs module
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -8,32 +6,25 @@ import {
   shouldFailJob,
   formatCellRow,
   formatResultsTable,
+  type CellFacts,
+  type ClassifiedCell,
+  type ExpectationEntry,
 } from "../../scripts/classify-compat.mjs";
 
-interface ExpectationEntry {
-  engineRef: string;
-  packRef: string;
-  expectedStatus: "fail" | "error" | "execution-failed" | "warning";
-  failureSignature: string;
-  runUrl: string;
-  dateAdded: string;
-  reason: string;
-}
-
-const BASE_FACTS = {
-  schemaVersion: 1 as const,
+const BASE_FACTS: CellFacts = {
+  schemaVersion: 1,
   cellId: "cell-001-abcd1234",
   engineRef: "v0.1.1",
   packRef: "protocol-28",
-  executionMode: "offline-xdr" as const,
+  executionMode: "offline-xdr",
   engineCommit: "a".repeat(40),
   fixturesCommit: "b".repeat(40),
   actionCommit: "abc123",
   runUrl: "https://github.com/StellarCanary/ProtocolCanary-Action/actions/runs/123",
-  engineCheckoutOutcome: "success" as const,
-  fixturesCheckoutOutcome: "success" as const,
-  buildOutcome: "success" as const,
-  checkOutcome: "completed" as const,
+  engineCheckoutOutcome: "success",
+  fixturesCheckoutOutcome: "success",
+  buildOutcome: "success",
+  checkOutcome: "completed",
   checkExitCode: 0,
   actionStatus: "pass",
   cliFailureKind: null,
@@ -49,7 +40,6 @@ const BASE_FACTS = {
   evidenceFiles: ["report.json", "stderr.txt", "exit-code.txt"],
 };
 
-/** @type {ExpectationEntry[]} */
 const EMPTY_EXPECTATIONS: ExpectationEntry[] = [];
 
 describe("classifyCell", () => {
@@ -121,7 +111,7 @@ describe("classifyCell", () => {
     });
 
     it("classifies pass as unexpected-pass when expectation says it should fail", () => {
-      const expectations = [
+      const expectations: ExpectationEntry[] = [
         {
           engineRef: "v0.1.1",
           packRef: "protocol-28",
@@ -141,7 +131,7 @@ describe("classifyCell", () => {
     });
 
     it("classifies pass as unexpected-pass when expectation says it should warn", () => {
-      const expectations = [
+      const expectations: ExpectationEntry[] = [
         {
           engineRef: "v0.1.1",
           packRef: "protocol-28",
@@ -163,7 +153,7 @@ describe("classifyCell", () => {
 
   describe("expected-incompatible cells", () => {
     it("matches expectation with same status and failure signature", () => {
-      const expectations = [
+      const expectations: ExpectationEntry[] = [
         {
           engineRef: "v0.1.1",
           packRef: "protocol-28",
@@ -187,7 +177,7 @@ describe("classifyCell", () => {
     });
 
     it("matches expectation for warning status with the same diagnostic signature", () => {
-      const expectations = [
+      const expectations: ExpectationEntry[] = [
         {
           engineRef: "v0.1.1",
           packRef: "protocol-28",
@@ -214,7 +204,7 @@ describe("classifyCell", () => {
     });
 
     it("does not match a warning expectation when the diagnostic signature differs", () => {
-      const expectations = [
+      const expectations: ExpectationEntry[] = [
         {
           engineRef: "v0.1.1",
           packRef: "protocol-28",
@@ -240,7 +230,7 @@ describe("classifyCell", () => {
     });
 
     it("does not match a warning expectation for a different engine or pack", () => {
-      const expectations = [
+      const expectations: ExpectationEntry[] = [
         {
           engineRef: "v0.1.1",
           packRef: "protocol-28",
@@ -351,7 +341,7 @@ describe("classifyCell", () => {
     });
 
     it("does not match a failure expectation against a warning status", () => {
-      const expectations = [
+      const expectations: ExpectationEntry[] = [
         {
           engineRef: "v0.1.1",
           packRef: "protocol-28",
@@ -376,7 +366,7 @@ describe("classifyCell", () => {
     });
 
     it("matches expectation for execution-failed status", () => {
-      const expectations = [
+      const expectations: ExpectationEntry[] = [
         {
           engineRef: "v0.2.0",
           packRef: "main",
@@ -403,7 +393,7 @@ describe("classifyCell", () => {
     });
 
     it("does not match when failure signature differs", () => {
-      const expectations = [
+      const expectations: ExpectationEntry[] = [
         {
           engineRef: "v0.1.1",
           packRef: "protocol-28",
@@ -426,7 +416,7 @@ describe("classifyCell", () => {
     });
 
     it("does not match when engine/pack ref differs", () => {
-      const expectations = [
+      const expectations: ExpectationEntry[] = [
         {
           engineRef: "v0.1.1",
           packRef: "protocol-28",
@@ -488,7 +478,7 @@ describe("classifyCell", () => {
   describe("boundary cases", () => {
     it("treats a missing actionStatus as malformed execution evidence", () => {
       const result = classifyCell(
-        { ...BASE_FACTS, actionStatus: undefined },
+        { ...BASE_FACTS, actionStatus: undefined as never },
         EMPTY_EXPECTATIONS,
       );
       expect(result.classification).toBe("infrastructure");
@@ -544,7 +534,7 @@ describe("shouldFailJob", () => {
 
 describe("formatCellRow", () => {
   it("formats a cell row with correct columns", () => {
-    const cell = {
+    const cell: ClassifiedCell = {
       engineRef: "v0.1.1",
       packRef: "protocol-28",
       actionCommit: "abc123",
@@ -597,7 +587,7 @@ describe("formatCellRow", () => {
 
 describe("formatResultsTable", () => {
   it("generates a markdown table with header and rows", () => {
-    const cells = [
+    const cells: ClassifiedCell[] = [
       {
         engineRef: "v0.1.1",
         packRef: "protocol-28",

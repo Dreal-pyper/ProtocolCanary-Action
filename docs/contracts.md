@@ -13,30 +13,39 @@ incomplete or waits on a CLI release. The table separates the two.
 
 | Contract | What the Action does | Status |
 |---|---|---|
-| [CF-01 Report](https://github.com/StellarCanary/Protocol-Canary/blob/main/docs/contracts/cf-01-report.md) | Validates reports as section 7 describes (`parseReport` in `src/output.ts`), tolerates reserved additive fields, rejects duplicate result identities, and never shows a zero-check run as a success (`allow-empty` must be set to accept one). | Implemented |
+| [CF-01 Report](https://github.com/StellarCanary/Protocol-Canary/blob/main/docs/contracts/cf-01-report.md) | Validates reports as section 7 describes (`parseReport` in `src/output.ts`), tolerates reserved additive fields, rejects duplicate result identities, and never shows a zero-check run as a success (`allow-empty` must be set to accept one; it is forwarded only to engines 0.2.0 and newer and is ignored with a note for older ones). | Implemented |
 | [CF-03 Lockfile](https://github.com/StellarCanary/Protocol-Canary/blob/main/docs/contracts/cf-03-lockfile.md) | Would surface the CLI's lock verification result and not parse digests itself. | Not implemented: the Action has no lockfile handling today |
 | [CF-05 Comparison](https://github.com/StellarCanary/Protocol-Canary/blob/main/docs/contracts/cf-05-report-comparison.md) | The `baseline-report` input is validated before the run (the file must exist and be a complete schemaVersion 1 report) and its target protocol must match the run's. The CLI `diff` command is not released (#335), so the baseline is not passed to it and the Action produces no comparison or regression verdict. | Partial: baseline validation only; comparison deferred until `diff` ships |
-| [CF-06 Fixture releases](https://github.com/StellarCanary/Protocol-Canary/blob/main/docs/contracts/cf-06-fixture-releases.md) | `fixtures-pack-version` and `fixtures-pack-protocol` are validated (an unpinned tag such as `latest` is rejected) and the Action logs a note when they are set, but they are not forwarded: `stellar-canary check` has no fixture-pack flag. The Action does not download a pack, check an archive checksum or hand a pack to the CLI. To pin a pack, check out its tag into `fixtures-dir`. | Partial: input validation and logging only; download and verification deferred |
+| [CF-06 Fixture releases](https://github.com/StellarCanary/Protocol-Canary/blob/main/docs/contracts/cf-06-fixture-releases.md) | `fixtures-pack-version` and `fixtures-pack-protocol` are validated (an unpinned tag such as `latest` is rejected) and the Action logs a note when they are set, but they are not forwarded: `stellar-canary check` has no fixture-pack flag. They are used only as a fallback for the `pack-version` and `pack-protocol` outputs when the report carries no `fixturePack` identity of its own. The Action does not download a pack, check an archive checksum or hand a pack to the CLI. To pin a pack, check out its tag into `fixtures-dir`. | Partial: input validation and logging only; download and verification deferred |
 | [CF-07 Project roots](https://github.com/StellarCanary/Protocol-Canary/blob/main/docs/contracts/cf-07-project-roots-and-detection.md) | Maps a `working-directory` input to the CLI's `--project-root`. | Implemented |
 | [CF-08 Viewer and Action](https://github.com/StellarCanary/Protocol-Canary/blob/main/docs/contracts/cf-08-viewer-and-action.md) | Defines the inputs, outputs, failure mapping, diagnostics redaction and summary limits. Current inputs and outputs are listed below. | Partly implemented; compare the contract with `action.yml` for what remains |
 
 ## Engine exit codes
 
-The engine (`stellar-canary`) exits with one of the following codes. The Action
-maps each code to a workflow outcome; the mapping is implemented in `action.yml`
-and tested by `tests/unit/exit-codes.test.ts`.
+The engine (`stellar-canary`) exits with one of the following codes. Exit-code
+classification is implemented in [`src/output.ts`](../src/output.ts)
+(`describeExitCode`) and applied to workflow outcomes in
+[`src/main.ts`](../src/main.ts); it is tested by
+[`tests/unit/output.test.ts`](../tests/unit/output.test.ts),
+[`tests/unit/errors-hierarchy-mapping.test.ts`](../tests/unit/errors-hierarchy-mapping.test.ts),
+and [`tests/integration/real-engine-exit-codes.test.ts`](../tests/integration/real-engine-exit-codes.test.ts).
 
-| Exit code | Meaning | Action behaviour |
-|---|---|---|
-| `0` | Pass — all checks ran and passed. | Sets `status=pass`; does not fail the job unless `fail-on-warning` applies. |
-| `1` | Fail — one or more checks produced a failure result. | Sets `status=fail`; fails the job. |
-| `2` | Usage / configuration error — the CLI was invoked incorrectly or rejected the config. | Sets `status=execution-failed`; fails the job. Exit code 2 is also produced in 0.2.0+ when no fixture applies and `--allow-empty` was not passed. |
-| `3` | Execution error — the CLI ran but could not complete (e.g. the project root was unreadable or an RPC endpoint was unreachable). | Sets `status=execution-failed`; fails the job. |
-| `4` | Protocol mismatch — the target protocol differs from the protocol observed on the network. Added in v0.2.0. | Sets `status=execution-failed`; fails the job. |
-| `5` | Missing binary — the requested `stellar-canary` binary could not be found after installation. | Sets `status=execution-failed`; fails the job. |
+| Exit code | Category (`describeExitCode`) | Meaning | Action behaviour |
+|---|---|---|---|
+| `0` | `pass` | Every applicable check passed. | Sets `status` from the parsed report (`pass`, or `warning` when warnings were reported and the engine exited `0`); does not fail the job. |
+| `1` | `compatibility_failure` | At least one fixture's compatibility assertion failed — a real incompatibility was found. | Sets `status` from the parsed report (typically `fail`, or `warning` if `--fail-on-warning` failed the run) when a valid report is produced, or `status=execution-failed` if no parseable report is produced; fails the job. |
+| `2` | `configuration_error` | The invocation was unusable or no check applied, so no checks ran. | Sets `status=execution-failed` when no parseable report is produced; fails the job. |
+| `3` | `execution_error` | At least one check could not complete — it was executed but hit an XDR, RPC, or Soroban execution problem. | Sets `status=error` when a valid report is produced (or `status=execution-failed` if no parseable report is produced); fails the job. |
+| `4` | `invalid_fixture` | A fixture file failed to load or validate, so the run never started. | Sets `status=execution-failed` when no parseable report is produced; fails the job. |
+| `5` | `internal_error` | An internal error unrelated to configuration, fixtures, or the three compatibility surfaces. | Sets `status=execution-failed` when no parseable report is produced; fails the job. |
+| `6` | `verification_failure` | Fixture verification failed against authoritative ledger or RPC evidence. | Sets `status=execution-failed` when no parseable report is produced; fails the job. |
 
-Any exit code not listed above (including negative values or codes above 5) is
-treated as an execution error equivalent to exit code 3.
+Any exit code outside `0`–`6` (including negative values or codes above `6`) is
+classified by `describeExitCode` as category `unknown` with description
+`Unrecognized exit code <code>.`. In `src/main.ts`, any non-zero exit without a
+parseable JSON report sets `status=execution-failed` and fails the job, and any
+non-zero exit with a parseable JSON report fails the job with the report's
+status.
 
 ## Execution receipt fields
 
@@ -63,8 +72,10 @@ semver, ISO-8601 timestamps) are preserved verbatim.
 
 ## Facts about this repository that the contracts rely on
 
-Checked against `main` at `f5b9072` on 2026-11-20. `action.yml` is the
-authority for the full list and defaults; this is a summary.
+`action.yml` is the authority for the full list and defaults; this is a
+summary. `tests/unit/contract-sync.test.ts` fails when the input or output
+list below drifts from `action.yml`, so the list does not carry a
+point-in-time commit stamp.
 
 - Inputs: `protocol`, `config`, `working-directory`, `network`,
   `network-passphrase`, `rpc-max-retries`, `rpc-retry-delay-ms`, `rpc-url`,
@@ -80,7 +91,9 @@ authority for the full list and defaults; this is a summary.
   `pack-protocol`, `pack-version`, `pack-digest`, `report`, `coverage-state`,
   `receipt-path`, `junit-report-path`, `artifact-name` and `artifact-id`.
 - `fixtures-pack-version`, `fixtures-pack-protocol` and `baseline-report` are
-  the inputs whose contract work is incomplete (see CF-05 and CF-06 above).
+  the inputs whose contract work is incomplete (see CF-05 and CF-06 above):
+  each is parsed and validated by `src/inputs.ts`, but none of them is passed
+  to `stellar-canary check`.
 - Engine installation: see [download-policy.md](download-policy.md) and
   [integrity-model.md](integrity-model.md). A downloaded release binary needs an
   exact platform asset checksum; `strict-integrity: true` also rejects source

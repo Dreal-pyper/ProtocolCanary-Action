@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   workflow-lint:
     name: actionlint and zizmor
@@ -35,7 +39,7 @@ jobs:
           version: "1.7.12"
 
       - name: Run actionlint
-        run: actionlint .github/workflows/*.yml
+        run: actionlint .github/workflows/*.yml examples/*.yml
 
       - name: Run zizmor
         run: zizmor .github/workflows
@@ -72,6 +76,9 @@ jobs:
 
       - name: Check production dependency licenses
         run: npm run check:licenses
+
+      - name: Check tracked root files
+        run: npm run check:root
 
       - name: Typecheck
         run: npm run typecheck

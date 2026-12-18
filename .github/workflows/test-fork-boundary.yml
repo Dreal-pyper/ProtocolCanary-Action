@@ -13,6 +13,10 @@ name: Fork PR trust boundary verification (#369)
 on:
   pull_request:
     paths:
+      # #832: ci.yml and test.yml define the permissions and checkout settings
+      # of every pull-request run, so a change to either re-runs this audit.
+      - '.github/workflows/ci.yml'
+      - '.github/workflows/test.yml'
       - '.github/workflows/reusable-canary-check.yml'
       - '.github/workflows/test-fork-boundary.yml'
       - '.github/workflows/test-reusable-workflow.yml'
@@ -25,6 +29,10 @@ on:
 # restates it so a new step cannot inherit a wider scope by accident.
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   fork-boundary:

@@ -51,7 +51,15 @@ export function parseReferenceList(value, label) {
   }
 
   const seen = new Set();
-  for (const reference of references) {
+  for (const [index, reference] of references.entries()) {
+    // #812: a leading "-" would be read as an option by git and other tools
+    // (e.g. "-n", "--upload-pack=..."). Reject it before any command sees it,
+    // and name only the position so the value is never echoed back.
+    if (reference.startsWith("-")) {
+      throw new Error(
+        `${label} reference ${index + 1} starts with "-"; Git references cannot begin with a hyphen because tools would read them as command-line options`,
+      );
+    }
     if (reference.length > MAX_REFERENCE_LENGTH) {
       throw new Error(`${label} contains a reference longer than ${MAX_REFERENCE_LENGTH} characters`);
     }

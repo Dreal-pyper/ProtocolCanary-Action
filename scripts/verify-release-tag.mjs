@@ -2,7 +2,8 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+
+import { isDirectExecution } from "./is-direct-execution.mjs";
 
 /**
  * Validates a release tag against package.json version and CHANGELOG.md headings.
@@ -20,11 +21,12 @@ export function verifyReleaseTag(tag, rootDir = process.cwd()) {
   const trimmedTag = tag.trim();
 
   // Strict SemVer regex for release tags: vMAJOR.MINOR.PATCH
-  // Pre-release suffixes (e.g. -rc.1) and missing 'v' prefixes are rejected.
-  const tagMatch = /^v([0-9]+)\.([0-9]+)\.([0-9]+)$/.exec(trimmedTag);
+  // Leading zeros on numeric components (except 0 itself), pre-release suffixes (e.g. -rc.1),
+  // and missing 'v' prefixes are rejected.
+  const tagMatch = /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.exec(trimmedTag);
   if (!tagMatch) {
     throw new Error(
-      `Malformed release tag "${trimmedTag}". Tags must follow the exact format "vX.Y.Z" (e.g. "v1.2.3"). Pre-release suffixes and missing 'v' prefixes are not allowed.`,
+      `Malformed release tag "${trimmedTag}". Tags must follow the exact format "vX.Y.Z" (e.g. "v1.2.3") without leading zeros. Pre-release suffixes and missing 'v' prefixes are not allowed.`,
     );
   }
 
@@ -81,14 +83,13 @@ export function verifyReleaseTag(tag, rootDir = process.cwd()) {
   return { tag: trimmedTag, version: tagVersion };
 }
 
-/** Exact CLI-entry check based on resolved paths; returns false when argv[1] is absent. */
+/**
+ * CLI-entry check; returns false when argv[1] is absent. Delegates to the
+ * shared symlink-safe helper (#810) and is kept as an export for callers that
+ * already use it.
+ */
 export function isDirectCliExecution(moduleUrl = import.meta.url, argv1 = process.argv[1]) {
-  if (typeof argv1 !== "string" || argv1.trim() === "") return false;
-  try {
-    return fileURLToPath(moduleUrl) === path.resolve(argv1);
-  } catch {
-    return false;
-  }
+  return isDirectExecution(moduleUrl, argv1);
 }
 
 // When executed directly as CLI

@@ -2,7 +2,8 @@
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
+
+import { isDirectExecution } from "./is-direct-execution.mjs";
 
 /**
  * Parses an allow-list text file contents into a Set of allowed file names.
@@ -90,25 +91,63 @@ export function findStaleAllowlistEntries(rootFiles, allowed) {
 }
 
 /**
+ * Thrown when `git ls-files -z` cannot be run or exits unsuccessfully (#809).
+ */
+export class TrackedFilesError extends Error {
+  /** @param {string} message */
+  constructor(message) {
+    super(message);
+    this.name = "TrackedFilesError";
+  }
+}
+
+/**
+ * Describes why a `git ls-files -z` child process failed, without dumping
+ * the raw error object (environment, buffers) into the log.
+ *
+ * @param {unknown} err
+ * @returns {string}
+ */
+function describeGitFailure(err) {
+  const e = /** @type {{ code?: unknown; status?: unknown; signal?: unknown; stderr?: unknown; message?: unknown }} */ (
+    typeof err === "object" && err !== null ? err : {}
+  );
+  if (e.code === "ENOENT") {
+    return "the git executable was not found on PATH. Install Git or run the guard where git is available.";
+  }
+  const stderr = typeof e.stderr === "string" ? e.stderr.trim() : Buffer.isBuffer(e.stderr) ? e.stderr.toString("utf8").trim() : "";
+  const detail = stderr !== "" ? stderr : typeof e.message === "string" ? e.message.trim() : String(err);
+  if (typeof e.status === "number") {
+    return `git exited with status ${e.status}: ${detail}. Run the guard from inside the repository's Git working tree.`;
+  }
+  if (typeof e.signal === "string") {
+    return `git was terminated by ${e.signal}: ${detail}`;
+  }
+  return detail;
+}
+
+/**
  * Queries git for all tracked files in the repository.
  * Uses `git ls-files -z` to safely handle file names with unusual characters.
  *
  * @param {string} [repoRoot]
+ * @param {typeof execFileSync} [exec] child-process runner; injectable for tests
  * @returns {string[]}
+ * @throws {TrackedFilesError} when git is missing or `git ls-files -z` fails
  */
-export function getTrackedFiles(repoRoot) {
+export function getTrackedFiles(repoRoot, exec = execFileSync) {
   const cwd = repoRoot ?? process.cwd();
+  let output;
   try {
-    const output = execFileSync("git", ["ls-files", "-z"], {
+    output = exec("git", ["ls-files", "-z"], {
       cwd,
       encoding: "utf8",
       stdio: ["pipe", "pipe", "pipe"],
     });
-    return output.split("\0").filter((f) => f.length > 0);
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    throw new Error(`Failed to list tracked files via git ls-files: ${message}`);
+    throw new TrackedFilesError(`Failed to list tracked files with \`git ls-files -z\` in ${cwd}: ${describeGitFailure(err)}`);
   }
+  return String(output).split("\0").filter((f) => f.length > 0);
 }
 
 /**
@@ -130,7 +169,14 @@ export function runRootGuard(repoRoot, allowlistPath) {
 
   const allowlistContent = fs.readFileSync(allowlistFile, "utf8");
   const allowed = parseAllowlist(allowlistContent);
-  const trackedFiles = getTrackedFiles(root);
+  let trackedFiles;
+  try {
+    trackedFiles = getTrackedFiles(root);
+  } catch (err) {
+    // #809: no tracked-file list means no verdict; never print the success line.
+    console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+    return 1;
+  }
 
   const unexpected = findUnexpectedRootFiles(trackedFiles, allowed);
   const stale = findStaleAllowlistEntries(trackedFiles, allowed);
@@ -159,12 +205,8 @@ export function runRootGuard(repoRoot, allowlistPath) {
   return 0;
 }
 
-// CLI execution check
-const isDirectExecution =
-  process.argv[1] !== undefined &&
-  fileURLToPath(import.meta.url) === path.resolve(process.argv[1]);
-
-if (isDirectExecution) {
+// CLI execution check (#810: symlink-safe)
+if (isDirectExecution(import.meta.url)) {
   const exitCode = runRootGuard();
   if (exitCode !== 0) {
     process.exit(exitCode);
