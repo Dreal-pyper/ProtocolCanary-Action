@@ -1,3 +1,5 @@
+import type { execFileSync } from "node:child_process";
+
 /**
  * Pure comparison logic: finds any files that are not in the allowed list,
  * filtering only root files (files without a directory part / path separator).
@@ -35,7 +37,7 @@ export class TrackedFilesError extends Error {
  */
 export function getTrackedFiles(
   repoRoot?: string,
-  exec?: typeof import("node:child_process").execFileSync,
+  exec?: typeof execFileSync,
 ): string[];
 
 /**
