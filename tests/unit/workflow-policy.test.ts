@@ -141,8 +141,14 @@ interface WorkflowJob {
   readonly steps?: readonly WorkflowStep[];
 }
 
+interface WorkflowConcurrency {
+  readonly group?: string;
+  readonly "cancel-in-progress"?: boolean | string;
+}
+
 interface WorkflowDocument {
   readonly permissions?: Record<string, string>;
+  readonly concurrency?: WorkflowConcurrency;
   readonly jobs?: Record<string, WorkflowJob>;
 }
 
@@ -355,4 +361,24 @@ describe("workflow job-level permissions and checkout credentials (#618)", () =>
       });
     }
   });
+});
+
+describe("workflow concurrency groups (#818)", () => {
+  const workflows = getWorkflowFiles().map((workflow) => ({
+    ...workflow,
+    document: parseWorkflow(workflow.filename, workflow.content),
+  }));
+
+  it.each(["ci.yml", "test.yml", "test-fork-boundary.yml"])(
+    "%s defines a workflow/ref concurrency group that cancels non-main runs only",
+    (filename) => {
+      const workflow = workflows.find((entry) => entry.filename === filename);
+      expect(workflow, `missing workflow ${filename}`).toBeDefined();
+      const concurrency = workflow?.document.concurrency;
+      expect(concurrency, `${filename} must define top-level concurrency`).toBeDefined();
+      expect(concurrency?.group).toContain("github.workflow");
+      expect(concurrency?.group).toContain("github.ref");
+      expect(concurrency?.["cancel-in-progress"]).toBe("${{ github.ref != 'refs/heads/main' }}");
+    },
+  );
 });
