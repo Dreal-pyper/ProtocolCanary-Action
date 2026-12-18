@@ -14,12 +14,23 @@ did not pass is listed as failing or as "not verified", never assumed.
 | 2026-10-20 | `ba9a8b5` (branch `feat/436-439-batch`) | 0.2.0 (`v0.2.0`) | built from source | tiny generated packs (moved into `tests/integration/real-engine-exit-codes.test.ts`) | the new exit-code/skip suite (issue #438): exits 1, 3, 4, two-invalid-pack, and skipped fixtures | **PASS** (5/5 cases) | <https://github.com/nemeregiftbrown-byte/ProtocolCanary-Action/actions/runs/39407695231> |
 | 2026-10-20 | `ba9a8b5` (branch `feat/436-439-batch`) | 0.2.0 (`v0.2.0`) | **installed by the Action itself** (`cargo install --git … --tag v0.2.0`) | `protocol-28` (commit `75ec2c2`) | consumer workflow (`uses: ./`) from this branch, offline | **FAIL** — the Action could not be loaded | <https://github.com/nemeregiftbrown-byte/ProtocolCanary-Action/actions/runs/39407695231> |
 | 2026-10-20 | `ba9a8b5` (branch `feat/436-439-batch`) | 0.1.1 (`v0.1.1`) | **installed by the Action itself** (`cargo install --git … --tag v0.1.1`) | `protocol-28` (commit `75ec2c2`) | same consumer scenario | **FAIL** — same load failure | <https://github.com/nemeregiftbrown-byte/ProtocolCanary-Action/actions/runs/39407695231> |
-| 2026-11-20 | HEAD | 0.3.0 (`v0.3.0`) | built from source (`cargo build --release --locked`) | `protocol-30` (commit `9feb1a8`) | offline engine-compat suite & live matrix verification | **PENDING** | Required execution criteria detailed below |
+| 2026-12-14 | `f086386` (`main`, scheduled) | 0.3.0 (`v0.3.0`) | built from source (`cargo install --locked --path` at the tag) | `protocol-28` tag and Fixtures `main` | `compat-matrix.yml` offline CLI compatibility cells `v0.3.0 × protocol-28` and `v0.3.0 × main` | **PASS** (both cells classified `supported`) | <https://github.com/StellarCanary/ProtocolCanary-Action/actions/runs/49362089749> |
+| 2026-12-15 | `f086386` (`main`, scheduled) | 0.3.0 (`v0.3.0`) | **installed by the Action itself** (`uses: ./`; the binary was restored from the Action's engine cache) | Protocol 30 RPC identity fixture (commit `9feb1a8`) | `weekly-live.yml` live RPC identity, Testnet and Futurenet legs | **PASS** (1/1 applicable checks on each leg) | <https://github.com/StellarCanary/ProtocolCanary-Action/actions/runs/49438459669> |
+| — | — | 0.3.0 (`v0.3.0`) | built from source (`cargo build --release --locked`) | `protocol-30` (commit `9feb1a8`) | `tests/integration/real-engine.test.ts` and `real-engine-exit-codes.test.ts` offline suites (`engine-compat.yml`) | **NOT RUN**: `engine-compat.yml` has no run in `StellarCanary/ProtocolCanary-Action` as of 2026-12-18 | — |
 
 An earlier full pass of the same engine-compat job (built from tags,
 before the exit-code suite existed) is recorded at
 <https://github.com/nemeregiftbrown-byte/ProtocolCanary-Action/actions/runs/39406571511>,
 which also contains the first observations of the consumer failure below.
+
+**About the 2026-10-20 links (#837).** Those runs executed in a contributor's
+fork (`nemeregiftbrown-byte/ProtocolCanary-Action`, branch
+`feat/436-439-batch`), and commit `ba9a8b5` exists only in that fork's
+history. Workflow run IDs belong to one repository, so no
+`StellarCanary/ProtocolCanary-Action` URL exists for that evidence. The fork
+links are kept as the historical record rather than rewritten to canonical
+URLs that would not resolve. Every run recorded from 2026-12 onward is a
+canonical `StellarCanary/ProtocolCanary-Action` run.
 
 ## The consumer failure (historical run; follow-up fix pending verification)
 
@@ -58,6 +69,15 @@ version is recorded as passing or added to the supported-versions table.
   engine) and does not touch a real engine; it is not recorded here.
 
 ## Engine 0.3.0 verification guidance and parameters (#605)
+
+**Status (2026-12-18, #837):** Engine
+[`v0.3.0`](https://github.com/StellarCanary/Protocol-Canary/releases/tag/v0.3.0)
+was published on 2026-11-03. Scenario 2 (the pinned Protocol 30 Fixtures
+commit) and both networks in scenario 3 have a recorded **PASS** in the
+weekly live run above. That run selected each network's passphrase through
+the Action's `network` input and did not pass an explicit
+`network-passphrase`. Scenario 1, the offline suites built from source, has
+**not been run**, so `0.3.0` is not certified under these criteria.
 
 ### Required Test Scenarios
 To certify engine 0.3.0 compatibility and record an official **PASS** outcome, execution must cover:

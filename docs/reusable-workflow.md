@@ -11,6 +11,23 @@ declared at the top level and on the job, so a caller can never grant it
 write access through inputs. It is not configurable, and no step pushes,
 comments, or modifies the caller's repository.
 
+## Availability: ships with the v2 line (#840)
+
+This workflow was added on `main` in #366, after the last published release.
+**No published tag contains it yet.** `v1` and `v0.1.1` point at the
+2026-09-03 release commit, which has no `reusable-canary-check.yml`, so
+calling the workflow at `@v1` fails to resolve. The workflow
+first ships with the v2 Action line ("v2 (prepared)" in the README's
+[engine defaults table](../README.md#engine-defaults-and-compatibility-status)),
+so every example below calls it at `@v2` or an exact `v2.x.y` tag. Those refs
+resolve only once v2 is published.
+
+Do not call it from a branch or an unstamped `main` commit in the meantime.
+On `main` its Action reference is the `@v1` stamp template (see
+[What your pin guarantees](#what-your-pin-guarantees-457)), and the `v1`
+Action (`v0.1.1`) does not accept `fixtures-pack-version`, `fail-on-warning`,
+`baseline-report` or `github-token`, which this workflow forwards.
+
 ## Usage
 
 ```yaml
@@ -26,14 +43,14 @@ permissions:
 
 jobs:
   canary:
-    uses: StellarCanary/ProtocolCanary-Action/.github/workflows/reusable-canary-check.yml@v1
+    uses: StellarCanary/ProtocolCanary-Action/.github/workflows/reusable-canary-check.yml@v2
     with:
       protocol: 28
       fixtures-version: v1.2.0
 ```
 
-Pin the `uses:` ref to a tag (`@v1`), an exact release tag (`@v1.2.3`),
-or a commit SHA. A reusable workflow
+Pin the `uses:` ref to the major tag (`@v2`), an exact release tag
+(`@v2.0.0`), or a stamped release commit SHA. A reusable workflow
 cannot be called with `uses: ./...` from another repository, and a caller's
 `permissions` can only narrow, never widen, the workflow's own
 `contents: read`.
@@ -46,14 +63,15 @@ The Action reference *inside* `reusable-canary-check.yml` is fixed text — a
 release workflow stamps it: for every release tag it creates a **stamped
 commit** whose workflow file refers to the Action at that release's own
 commit SHA (a literal 40-hex value, marked `# release-stamp: <tag>`), then
-moves the release tag — and the floating `v1` tag — to that stamped commit.
+moves the release tag — and the line's floating major tag (`v2` for this
+workflow) — to that stamped commit.
 
 | You call the workflow at | The Action that runs |
 |---|---|
-| an exact release tag (`@v1.2.3`) | the commit that release shipped: the stamped workflow file contains that release's SHA as literal text, so the guarantee is readable off the ref you pinned |
+| an exact release tag (`@v2.0.0`) | the commit that release shipped: the stamped workflow file contains that release's SHA as literal text, so the guarantee is readable off the ref you pinned |
 | the stamped commit's own SHA | the same, read directly from the workflow file at that SHA |
-| `@v1` (floating) | whatever release `v1` points at when the job runs — reproducible only if you pin to an exact tag or SHA |
-| a branch (`main`) | the `@v1` template: the Action floats with `v1` |
+| `@v2` (floating) | whatever release `v2` points at when the job runs — reproducible only if you pin to an exact tag or SHA |
+| a branch (`main`) or an unstamped commit | the `@v1` stamp template, which resolves to the `v1` Action (today `v0.1.1`). That release predates this workflow and lacks four of the inputs it forwards, so do not call it this way (see [Availability](#availability-ships-with-the-v2-line-840)). |
 
 Notes on the model:
 
@@ -78,13 +96,15 @@ single-step Action (see the README's
 
 ## Inputs
 
-| Input | Type | Default | Meaning |
-|---|---|---|---|
-| `project-root` | string | `.` | Project root relative to the caller's workspace. The workflow looks for `<project-root>/.stellar-canary.toml` and uses `<project-root>/fixtures` as `fixtures-dir`. |
-| `protocol` | number | `28` | Target Stellar protocol version, forwarded as the Action's `protocol` input. |
-| `fixtures-version` | string | `""` | Fixture-pack release tag, e.g. `v1.2.0`. Validated by the Action, but **not forwarded to the engine**: `stellar-canary` has no fixture-pack flag, so the run still reads `<project-root>/fixtures`. Check that pack out into `fixtures-dir` to pin it. |
-| `fail-on-warning` | boolean | `false` | Forwarded directly to the Action's `fail-on-warning` input (`--fail-on-warning` on Protocol-Canary v0.3.0+; older engine releases log a note instead). |
-| `baseline-report` | string | `""` | Path to a previous report. The Action validates that the file exists and is a schemaVersion 1 report for the same target protocol; the engine's diff command is not released, so a supplied baseline leaves `diff-verdict` as `unavailable` and the run is not compared. |
+Every input is optional (`required: false` in `workflow_call.inputs`).
+
+| Input | Type | Required | Default | Meaning |
+|---|---|---|---|---|
+| `project-root` | string | no | `.` | Project root relative to the caller's workspace. The workflow looks for `<project-root>/.stellar-canary.toml` and uses `<project-root>/fixtures` as `fixtures-dir`. |
+| `protocol` | number | no | `28` | Target Stellar protocol version, forwarded as the Action's `protocol` input. |
+| `fixtures-version` | string | no | `""` | Fixture-pack release tag, e.g. `v1.2.0`. Validated by the Action, but **not forwarded to the engine**: `stellar-canary` has no fixture-pack flag, so the run still reads `<project-root>/fixtures`. Check that pack out into `fixtures-dir` to pin it. |
+| `fail-on-warning` | boolean | no | `false` | Forwarded directly to the Action's `fail-on-warning` input (`--fail-on-warning` on Protocol-Canary v0.3.0+; older engine releases log a note instead). |
+| `baseline-report` | string | no | `""` | Path to a previous report. The Action validates that the file exists and is a schemaVersion 1 report for the same target protocol; the engine's diff command is not released, so a supplied baseline leaves `diff-verdict` as `unavailable` and the run is not compared. |
 
 `config` is not an input: the workflow passes `<project-root>/.stellar-canary.toml`
 only when that file exists, so a project without a configuration file keeps
@@ -104,10 +124,28 @@ with `needs.canary.outputs.exit-code`.
 ```yaml
 jobs:
   canary:
-    uses: StellarCanary/ProtocolCanary-Action/.github/workflows/reusable-canary-check.yml@v1
+    uses: StellarCanary/ProtocolCanary-Action/.github/workflows/reusable-canary-check.yml@v2
     with:
       fail-on-warning: true
 ```
+
+## Reusable workflow vs single-step Action inputs
+
+The workflow exposes a smaller, fixed interface and maps it onto the
+Action's inputs. Inputs the workflow does not expose take the Action's own
+defaults (for example the engine `version`).
+
+| Reusable workflow | Single-step Action | How the workflow maps it |
+|---|---|---|
+| `project-root` | `config`, `fixtures-dir` | Passes `<project-root>/.stellar-canary.toml` as `config` (only when it exists) and `<project-root>/fixtures` as `fixtures-dir`. |
+| — | `working-directory` | Not forwarded; see [Limitations](#limitations). |
+| `protocol` | `protocol` | Forwarded unchanged. |
+| `fixtures-version` | `fixtures-pack-version` | Renamed and forwarded. |
+| `fail-on-warning` | `fail-on-warning` | Forwarded unchanged. |
+| `baseline-report` | `baseline-report` | Forwarded unchanged. |
+| `github-token` **secret** | `github-token` input | Forwarded as `secrets.github-token \|\| github.token`. |
+| — | `upload-report`, `annotations` | Always `"true"`. |
+| — | `version`, `network`, `rpc-url`, `timeout-minutes`, and the rest | Not exposed; the Action defaults apply. Use the single-step Action to set them. |
 
 ## Secrets
 
@@ -118,7 +156,7 @@ jobs:
 ```yaml
 jobs:
   canary:
-    uses: StellarCanary/ProtocolCanary-Action/.github/workflows/reusable-canary-check.yml@v1
+    uses: StellarCanary/ProtocolCanary-Action/.github/workflows/reusable-canary-check.yml@v2
     secrets:
       github-token: ${{ secrets.CANARY_GITHUB_TOKEN }}
 ```
@@ -162,7 +200,7 @@ jobs:
       fail-fast: false
       matrix:
         protocol: [27, 28]
-    uses: StellarCanary/ProtocolCanary-Action/.github/workflows/reusable-canary-check.yml@v1
+    uses: StellarCanary/ProtocolCanary-Action/.github/workflows/reusable-canary-check.yml@v2
     with:
       protocol: ${{ matrix.protocol }}
 ```
@@ -194,7 +232,7 @@ jobs:
         project:
           - packages/core
           - services/ledger
-    uses: StellarCanary/ProtocolCanary-Action/.github/workflows/reusable-canary-check.yml@v1
+    uses: StellarCanary/ProtocolCanary-Action/.github/workflows/reusable-canary-check.yml@v2
     with:
       project-root: ${{ matrix.project }}
       protocol: 28
@@ -215,7 +253,7 @@ permissions:
   contents: read
 jobs:
   canary:
-    uses: StellarCanary/ProtocolCanary-Action/.github/workflows/reusable-canary-check.yml@v1
+    uses: StellarCanary/ProtocolCanary-Action/.github/workflows/reusable-canary-check.yml@v2
     with:
       fail-on-warning: true
   require-green:
