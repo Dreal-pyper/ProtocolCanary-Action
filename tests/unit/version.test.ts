@@ -611,7 +611,12 @@ describe("assessEngineVersion", () => {
   it("exposes the documented policy constants", () => {
     expect(MIN_SUPPORTED_ENGINE_VERSION).toBe("0.1.1");
     expect(DEPRECATED_BELOW_ENGINE_VERSION).toBe("0.1.0");
-    expect(LATEST_VALIDATED_ENGINE_VERSION).toBe("0.1.1");
+    expect(LATEST_VALIDATED_ENGINE_VERSION).toBe("0.2.0");
+    expect(assessEngineVersion(LATEST_VALIDATED_ENGINE_VERSION)).toEqual({
+      version: "0.2.0",
+      supported: true,
+      warning: undefined,
+    });
   });
 });
 

@@ -35,8 +35,8 @@ export const CANARY_API_REPO_URL = `https://api.github.com/repos/${CANARY_REPO_O
 export const MIN_SUPPORTED_ENGINE_VERSION = "0.1.1";
 /** Legacy releases strictly older than this emit a deprecation warning. */
 export const DEPRECATED_BELOW_ENGINE_VERSION = "0.1.0";
-/** The newest engine release this Action is validated against. */
-export const LATEST_VALIDATED_ENGINE_VERSION = "0.1.1";
+/** The newest engine release this Action is validated against (see docs/releases.md). */
+export const LATEST_VALIDATED_ENGINE_VERSION = "0.2.0";
 
 /**
  * The result of {@link assessEngineVersion}: how a requested Engine version
