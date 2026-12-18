@@ -152,9 +152,15 @@ interface WorkflowJob {
   readonly steps?: readonly WorkflowStep[];
 }
 
+interface WorkflowConcurrency {
+  readonly group?: string;
+  readonly "cancel-in-progress"?: boolean | string;
+}
+
 interface WorkflowDocument {
   readonly on?: Record<string, unknown>;
   readonly permissions?: Record<string, string>;
+  readonly concurrency?: WorkflowConcurrency;
   readonly jobs?: Record<string, WorkflowJob>;
 }
 
@@ -365,6 +371,49 @@ describe("workflow job-level permissions and checkout credentials (#618)", () =>
           });
         }
       });
+    }
+  });
+});
+
+describe("workflow concurrency groups (#818)", () => {
+  const workflows = getWorkflowFiles().map((workflow) => ({
+    ...workflow,
+    document: parseWorkflow(workflow.filename, workflow.content),
+  }));
+
+  it.each(["ci.yml", "test.yml", "test-fork-boundary.yml"])(
+    "%s defines a workflow/ref concurrency group that cancels non-main runs only",
+    (filename) => {
+      const workflow = workflows.find((entry) => entry.filename === filename);
+      expect(workflow, `missing workflow ${filename}`).toBeDefined();
+      const concurrency = workflow?.document.concurrency;
+      expect(concurrency, `${filename} must define top-level concurrency`).toBeDefined();
+      expect(concurrency?.group).toContain("github.workflow");
+      expect(concurrency?.group).toContain("github.ref");
+      expect(concurrency?.["cancel-in-progress"]).toBe("${{ github.ref != 'refs/heads/main' }}");
+    },
+  );
+});
+
+describe("CI actionlint coverage for example workflows (#819)", () => {
+  it("runs actionlint against both .github/workflows/*.yml and examples/*.yml in ci.yml", () => {
+    const ciContent = fs.readFileSync(path.join(WORKFLOWS_DIR, "ci.yml"), "utf8");
+    const ciDoc = parseWorkflow("ci.yml", ciContent);
+    const lintSteps = ciDoc.jobs?.["workflow-lint"]?.steps ?? [];
+    const actionlintStep = lintSteps.find((step) => step.name === "Run actionlint");
+    expect(actionlintStep, "ci.yml workflow-lint job must define a 'Run actionlint' step").toBeDefined();
+    expect(actionlintStep?.run).toContain(".github/workflows/*.yml");
+    expect(actionlintStep?.run).toContain("examples/*.yml");
+  });
+
+  it("ships non-empty valid YAML workflows under examples/", () => {
+    const examplesDir = path.join(REPO_ROOT, "examples");
+    const files = fs.readdirSync(examplesDir).filter((name) => name.endsWith(".yml")).sort();
+    expect(files.length).toBeGreaterThan(0);
+    for (const file of files) {
+      const content = fs.readFileSync(path.join(examplesDir, file), "utf8");
+      const doc = parseWorkflow(`examples/${file}`, content);
+      expect(Object.keys(doc.jobs ?? {}).length, `examples/${file} must define at least one job`).toBeGreaterThan(0);
     }
   });
 });

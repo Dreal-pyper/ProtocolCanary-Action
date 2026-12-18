@@ -21,11 +21,12 @@ export function verifyReleaseTag(tag, rootDir = process.cwd()) {
   const trimmedTag = tag.trim();
 
   // Strict SemVer regex for release tags: vMAJOR.MINOR.PATCH
-  // Pre-release suffixes (e.g. -rc.1) and missing 'v' prefixes are rejected.
-  const tagMatch = /^v([0-9]+)\.([0-9]+)\.([0-9]+)$/.exec(trimmedTag);
+  // Leading zeros on numeric components (except 0 itself), pre-release suffixes (e.g. -rc.1),
+  // and missing 'v' prefixes are rejected.
+  const tagMatch = /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.exec(trimmedTag);
   if (!tagMatch) {
     throw new Error(
-      `Malformed release tag "${trimmedTag}". Tags must follow the exact format "vX.Y.Z" (e.g. "v1.2.3"). Pre-release suffixes and missing 'v' prefixes are not allowed.`,
+      `Malformed release tag "${trimmedTag}". Tags must follow the exact format "vX.Y.Z" (e.g. "v1.2.3") without leading zeros. Pre-release suffixes and missing 'v' prefixes are not allowed.`,
     );
   }
 

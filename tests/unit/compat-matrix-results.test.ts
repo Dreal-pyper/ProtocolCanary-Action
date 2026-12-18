@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { buildMatrix } from "../../scripts/compat-matrix-inputs.mjs";
@@ -8,7 +9,9 @@ import {
   shouldFailJob,
 } from "../../scripts/classify-compat.mjs";
 import {
+  CLI_USAGE,
   collectResults,
+  parseCliArgs,
   writeCellFacts,
   writeCollectionOutputs,
 } from "../../scripts/compat-matrix-results.mjs";
@@ -594,5 +597,82 @@ describe("protocol 30 and Action-wrapper matrix facts (#784, #785)", () => {
 
     const wrongProtocol = setup({ protocol: 30, wrapper: "protocol-mismatch" });
     expect(wrongProtocol.result.cells[0]!.wrapperClassification).toBe("infrastructure");
+  });
+});
+
+describe("compat-matrix-results CLI argument validation and help (#817)", () => {
+  const scriptPath = path.resolve(__dirname, "..", "..", "scripts", "compat-matrix-results.mjs");
+
+  function runCli(args: string[], cwd?: string) {
+    return spawnSync(process.execPath, [scriptPath, ...args], {
+      cwd: cwd ?? temporaryDirectory(),
+      encoding: "utf8",
+      env: { ...process.env },
+    });
+  }
+
+  it("parses supported modes and help flags", () => {
+    expect(parseCliArgs(["cell"])).toEqual({ help: false, mode: "cell" });
+    expect(parseCliArgs(["collect"])).toEqual({ help: false, mode: "collect" });
+    expect(parseCliArgs(["--help"])).toEqual({ help: true, mode: null });
+    expect(parseCliArgs(["-h"])).toEqual({ help: true, mode: null });
+    expect(parseCliArgs(["cell", "--help"])).toEqual({ help: true, mode: null });
+    expect(parseCliArgs(["collect", "-h"])).toEqual({ help: true, mode: null });
+  });
+
+  it("rejects unknown flags, unexpected positional arguments, and missing or invalid modes in parseCliArgs", () => {
+    expect(() => parseCliArgs([])).toThrow(/Expected 'cell' or 'collect' mode.*Usage:/);
+    expect(() => parseCliArgs(["invalid"])).toThrow(/Expected 'cell' or 'collect' mode.*Usage:/);
+    expect(() => parseCliArgs(["--unknown"])).toThrow(/Unknown option "--unknown".*Usage:/);
+    expect(() => parseCliArgs(["cell", "--verbose"])).toThrow(/Unknown option "--verbose".*Usage:/);
+    expect(() => parseCliArgs(["collect", "-x"])).toThrow(/Unknown option "-x".*Usage:/);
+    expect(() => parseCliArgs(["cell", "extra"])).toThrow(/Unexpected positional argument "extra".*Usage:/);
+    expect(() => parseCliArgs(["collect", "extra1", "extra2"])).toThrow(/Unexpected positional argument "extra1".*Usage:/);
+    expect(() => parseCliArgs(["cell", "collect"])).toThrow(/Unexpected positional argument "collect".*Usage:/);
+  });
+
+  it.each(["--help", "-h"])("prints usage and exits 0 for %s without processing results", (flag) => {
+    const cwd = temporaryDirectory();
+    const res = runCli([flag], cwd);
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain(CLI_USAGE.trimEnd());
+    expect(res.stderr).toBe("");
+    expect(existsSync(path.join(cwd, "compat-matrix.json"))).toBe(false);
+  });
+
+  it("prints usage and exits 0 for mode followed by --help without running the mode", () => {
+    const cwd = temporaryDirectory();
+    const res = runCli(["collect", "--help"], cwd);
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain("Usage:");
+    expect(res.stderr).toBe("");
+    expect(existsSync(path.join(cwd, "compat-matrix.json"))).toBe(false);
+  });
+
+  it("exits non-zero with a usage hint for unknown flags", () => {
+    const cwd = temporaryDirectory();
+    const res = runCli(["cell", "--bogus"], cwd);
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain('Unknown option "--bogus"');
+    expect(res.stderr).toContain("Usage:");
+    expect(res.stdout).toBe("");
+  });
+
+  it("exits non-zero with a usage hint for unexpected positional arguments", () => {
+    const cwd = temporaryDirectory();
+    const res = runCli(["collect", "unexpected-arg"], cwd);
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain('Unexpected positional argument "unexpected-arg"');
+    expect(res.stderr).toContain("Usage:");
+    expect(res.stdout).toBe("");
+    expect(existsSync(path.join(cwd, "compat-matrix.json"))).toBe(false);
+  });
+
+  it("exits non-zero with a usage hint when no mode is provided", () => {
+    const cwd = temporaryDirectory();
+    const res = runCli([], cwd);
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain("Expected 'cell' or 'collect' mode");
+    expect(res.stderr).toContain("Usage:");
   });
 });

@@ -24,6 +24,16 @@ const MAX_DIAGNOSTIC_LENGTH = 512;
 const FIXTURE_PARSE_DIAGNOSTIC = /\b(?:invalid (?:soroban |xdr )?fixture(?: body)?|failed to parse fixture|unsupported arg kind)\b/i;
 const CLI_NAME = "compat-matrix-results";
 const EXPECTATIONS_PATH = "docs/compat-expectations.json";
+const CLI_USAGE_HINT = "Usage: node scripts/compat-matrix-results.mjs <cell|collect> [-h|--help]";
+export const CLI_USAGE = `Usage: node scripts/compat-matrix-results.mjs <cell|collect> [options]
+
+Modes:
+  cell      Collect per-cell execution facts into $EVIDENCE_DIR/cell-facts.json
+  collect   Aggregate matrix cell facts into compat-matrix.json and $GITHUB_OUTPUT
+
+Options:
+  -h, --help  Show this help message and exit
+`;
 
 /**
  * #670: a results input file that is missing, unparseable or malformed must
@@ -41,6 +51,14 @@ class ResultsInputError extends Error {
   }
 }
 
+class CliUsageError extends Error {
+  constructor(reason) {
+    super(reason);
+    this.name = "CliUsageError";
+    this.code = "invalid-arguments";
+  }
+}
+
 function errorMessage(error) {
   return error instanceof Error ? error.message : String(error);
 }
@@ -55,7 +73,9 @@ function errorCode(error) {
 
 function formatCliError(error) {
   const filePath = error instanceof ResultsInputError ? error.filePath : null;
-  const code = error instanceof ResultsInputError ? error.code : "unexpected-error";
+  const code = error instanceof ResultsInputError || error instanceof CliUsageError
+    ? error.code
+    : "unexpected-error";
   const location = filePath === null ? "" : ` file=${filePath}`;
   const where = filePath === null ? "" : ` ${filePath}:`;
   return `::error${location}::${CLI_NAME}: ${code}:${where} ${errorMessage(error)}`;
@@ -788,11 +808,40 @@ function runCollectCli() {
   }
 }
 
+export function parseCliArgs(argv = process.argv.slice(2)) {
+  let mode;
+  for (const arg of argv) {
+    if (arg === "--help" || arg === "-h") {
+      return { help: true, mode: null };
+    }
+    if (arg.startsWith("-")) {
+      throw new CliUsageError(`Unknown option "${arg}". ${CLI_USAGE_HINT}`);
+    }
+    if (mode === undefined) {
+      if (arg !== "cell" && arg !== "collect") {
+        throw new CliUsageError(`Expected 'cell' or 'collect' mode, got "${arg}". ${CLI_USAGE_HINT}`);
+      }
+      mode = arg;
+      continue;
+    }
+    throw new CliUsageError(`Unexpected positional argument "${arg}". ${CLI_USAGE_HINT}`);
+  }
+  if (mode === undefined) {
+    throw new CliUsageError(`Expected 'cell' or 'collect' mode. ${CLI_USAGE_HINT}`);
+  }
+  return { help: false, mode };
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    if (process.argv[2] === "cell") runCellCli();
-    else if (process.argv[2] === "collect") runCollectCli();
-    else throw new Error("Expected 'cell' or 'collect' mode.");
+    const parsed = parseCliArgs(process.argv.slice(2));
+    if (parsed.help) {
+      console.log(CLI_USAGE.trimEnd());
+    } else if (parsed.mode === "cell") {
+      runCellCli();
+    } else {
+      runCollectCli();
+    }
   } catch (error) {
     console.error(formatCliError(error));
     process.exitCode = 1;
